@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS vehicles (
 CREATE TABLE IF NOT EXISTS stations (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, landmark TEXT NOT NULL DEFAULT '', address TEXT NOT NULL, city TEXT NOT NULL,
   lat REAL NOT NULL, lng REAL NOT NULL, operator TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
-  open_min INTEGER, close_min INTEGER, amenities TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+  open_min INTEGER, close_min INTEGER, amenities TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, photo TEXT);
+CREATE TABLE IF NOT EXISTS station_photos (station_id INTEGER PRIMARY KEY REFERENCES stations(id), type TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ports (
   id INTEGER PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id), label TEXT NOT NULL, connector TEXT NOT NULL,
   power_kw REAL NOT NULL, tariff_paise INTEGER NOT NULL, in_service INTEGER NOT NULL DEFAULT 1, code TEXT NOT NULL UNIQUE,
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   start_at INTEGER NOT NULL, end_at INTEGER NOT NULL, status TEXT NOT NULL, tariff_paise INTEGER NOT NULL,
   amount_paise INTEGER NOT NULL, fee_paise INTEGER NOT NULL DEFAULT 0, refund_paise INTEGER NOT NULL DEFAULT 0,
   hold_expires_at INTEGER, arrive_by INTEGER, payment_method TEXT, fault INTEGER NOT NULL DEFAULT 0,
-  reminded INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  reminded INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, remind INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id, start_at);
 CREATE INDEX IF NOT EXISTS bookings_status ON bookings(status);
 -- One row per booked half-hour. The primary key is what makes a double booking impossible.
@@ -72,6 +73,9 @@ CREATE TABLE IF NOT EXISTS tickets (
   subject TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reply TEXT, created_at INTEGER NOT NULL);
 `;
 
+/** Columns added after the first release. A database made before then gets them on the next start. */
+const ADDED = [['stations', 'photo', 'TEXT'], ['bookings', 'remind', 'INTEGER NOT NULL DEFAULT 1']] as const;
+
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
@@ -79,5 +83,8 @@ export function openDb(path: string): DB {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA);
+  for (const [table, column, type] of ADDED) {
+    if (!(db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
   return db;
 }

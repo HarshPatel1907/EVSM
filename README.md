@@ -1,4 +1,4 @@
-# ZapStation
+# Zapstation
 
 Find an EV charger, book a time, pay, charge and get a receipt. Includes a console for whoever runs the stations.
 
@@ -31,6 +31,12 @@ They live in [`shared/domain.ts`](shared/domain.ts), used by both the app and th
 - Free to cancel or move until 30 minutes before. Later, or not plugged in within 15 minutes of the start, costs up to ₹50.
 - If the charger is at fault, cancelling is always free.
 - A port and half-hour can only be booked once. The database enforces it, not just the code.
+
+## Design
+
+The look and flow follow the [Zapstation case study](https://harshpatelux.vercel.app/work/zapstation). Colours, sizes and motion are variables at the top of `src/styles.css`, and the icons in `src/glyphs.ts` are from the design file. Blue, green and red are slightly deeper behind white text so it passes WCAG AA.
+
+The two photos in `public/demo/` are illustrations and only appear on the made-up stations. Add real photos in the operator console under a station. Until then drivers see a small map.
 
 ## Going live
 

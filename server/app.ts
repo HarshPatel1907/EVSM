@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import QRCode from 'qrcode';
 import { z, ZodError } from 'zod';
 import {
-  AMENITY_IDS, CONNECTOR_IDS, TOPUP_MAX_PAISE, TOPUP_MIN_PAISE, istDayStart, normaliseReg, type PublicConfig, type Vehicle,
+  AMENITY_IDS, CONNECTOR_IDS, PHOTO_MAX_BYTES, TOPUP_MAX_PAISE, TOPUP_MIN_PAISE, istDayStart, normaliseReg, type PublicConfig, type Vehicle,
 } from '../shared/domain.ts';
 import * as auth from './auth.ts';
 import * as bk from './bookings.ts';
@@ -25,6 +25,14 @@ const lat = z.coerce.number().min(-90).max(90), lng = z.coerce.number().min(-180
 const csv = z.string().transform((s) => s.split(',').filter(Boolean));
 const flag = z.string().transform((s) => s === '1');
 const text = (max: number) => z.string().trim().max(max);
+
+/** Goes by the file's own first bytes, not by what the browser says it is. */
+function imageType(b: unknown): string | null {
+  if (!Buffer.isBuffer(b)) return null;
+  if (b.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  return b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp' : null;
+}
 
 export function createApp(ctx: Ctx, clientDir?: string) {
   const { db, config } = ctx;
@@ -64,7 +72,7 @@ export function createApp(ctx: Ctx, clientDir?: string) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const site = req.headers['sec-fetch-site'];
       if (site && site !== 'same-origin' && site !== 'none') throw new ApiError(403, 'CROSS_SITE', 'Request refused.');
-      if (Number(req.headers['content-length'] ?? 0) > 0 && !req.is('application/json')) throw new ApiError(415, 'JSON_ONLY', 'Send JSON.');
+      if (Number(req.headers['content-length'] ?? 0) > 0 && !req.is('application/json') && !(req.method === 'PUT' && /^\/admin\/stations\/\d+\/photo$/.test(req.path))) throw new ApiError(415, 'JSON_ONLY', 'Send JSON.');
     }
     bk.tick(ctx);
     next();
@@ -254,6 +262,12 @@ export function createApp(ctx: Ctx, clientDir?: string) {
     const q = at.parse(req.query);
     res.json(st.detail(ctx, req.user.id, id.parse(req.params.id), q.lat !== undefined && q.lng !== undefined ? { lat: q.lat, lng: q.lng } : null));
   });
+  api.get('/stations/:id/photo', (req, res) => {
+    const p = db.prepare('SELECT type, data FROM station_photos WHERE station_id = ?').get(id.parse(req.params.id)) as { type: string; data: Buffer } | undefined;
+    if (!p) throw notFound('Photo');
+    // The address changes with every new photo, so this copy can be kept.
+    res.set('Cache-Control', 'private, max-age=31536000, immutable').type(p.type).send(p.data);
+  });
   api.get('/stations/:id/availability', (req, res) => {
     const q = z.object({ day: z.coerce.number().int().optional(), booking: id.optional() }).parse(req.query);
     const except = q.booking ? bk.own(ctx, req.user.id, q.booking).id : 0;
@@ -285,7 +299,7 @@ export function createApp(ctx: Ctx, clientDir?: string) {
     res.json(rows.slice(0, 200).map((b) => bk.view(ctx, b)));
   });
   api.post('/bookings', (req, res) => {
-    const b = z.object({ portId: id, vehicleId: id, startAt: z.number().int(), minutes: z.number().int() }).parse(req.body);
+    const b = z.object({ portId: id, vehicleId: id, startAt: z.number().int(), minutes: z.number().int(), remind: z.boolean().optional() }).parse(req.body);
     limiter.hit(`book:${req.user.id}`, 30, 10 * 60_000);
     send(res, bk.create(ctx, req.user.id, b), 201);
   });
@@ -324,16 +338,16 @@ export function createApp(ctx: Ctx, clientDir?: string) {
     const b = ownB(req);
     if (!['completed', 'no_show', 'cancelled'].includes(b.status) || !b.payment_method) throw new ApiError(409, 'NO_RECEIPT', 'The receipt is ready once the booking ends.');
     const pdf = await receiptPdf(ctx, bk.view(ctx, b), req.user);
-    res.type('application/pdf').set('Content-Disposition', `attachment; filename="ZapStation-${b.ref}.pdf"`).send(pdf);
+    res.type('application/pdf').set('Content-Disposition', `attachment; filename="Zapstation-${b.ref}.pdf"`).send(pdf);
   });
   api.get('/bookings/:id/calendar.ics', (req, res) => {
     const b = ownB(req);
-    res.type('text/calendar').set('Content-Disposition', `attachment; filename="ZapStation-${b.ref}.ics"`).send(calendar(ctx, bk.view(ctx, b)));
+    res.type('text/calendar').set('Content-Disposition', `attachment; filename="Zapstation-${b.ref}.ics"`).send(calendar(ctx, bk.view(ctx, b)));
   });
   /** A sticker scanned with the phone's own camera: find the booking it belongs to. */
   api.get('/codes/:code', (req, res) => {
     const p = db.prepare('SELECT id, station_id FROM ports WHERE code = ?').get(bk.parseCode(req.params.code)) as any;
-    if (!p) throw new ApiError(404, 'CODE_UNKNOWN', "That isn't a ZapStation code.");
+    if (!p) throw new ApiError(404, 'CODE_UNKNOWN', "That isn't a Zapstation code.");
     const b = db.prepare("SELECT id FROM bookings WHERE user_id = ? AND port_id = ? AND status IN ('confirmed', 'charging') AND end_at > ? ORDER BY start_at LIMIT 1")
       .get(req.user.id, p.id, ctx.now()) as any;
     res.json({ stationId: p.station_id, bookingId: b?.id ?? null });
@@ -421,7 +435,7 @@ export function createApp(ctx: Ctx, clientDir?: string) {
   });
   const stationAdmin = (s: any) => ({
     id: s.id, name: s.name, landmark: s.landmark, address: s.address, city: s.city, lat: s.lat, lng: s.lng, operator: s.operator, phone: s.phone,
-    openMin: s.open_min, closeMin: s.close_min, amenities: JSON.parse(s.amenities), active: !!s.active,
+    openMin: s.open_min, closeMin: s.close_min, amenities: JSON.parse(s.amenities), active: !!s.active, photo: s.photo,
     ports: (db.prepare('SELECT * FROM ports WHERE station_id = ? ORDER BY id').all(s.id) as any[]).map(portAdmin),
   });
   const stationRow = (sid: number) => {
@@ -466,6 +480,20 @@ export function createApp(ctx: Ctx, clientDir?: string) {
       if (old.active && !s.active) for (const p of db.prepare('SELECT id FROM ports WHERE station_id = ?').all(old.id) as any[]) bk.markFaulted(ctx, p.id, `${s.name} has closed.`);
     })();
     res.json(stationAdmin(stationRow(old.id)));
+  });
+  admin.put('/stations/:id/photo', express.raw({ type: () => true, limit: PHOTO_MAX_BYTES }), (req, res) => {
+    const s = stationRow(id.parse(req.params.id)), type = imageType(req.body);
+    if (!type) throw new ApiError(400, 'NOT_A_PHOTO', 'Choose a JPEG, PNG or WebP photo.');
+    db.transaction(() => {
+      db.prepare('INSERT OR REPLACE INTO station_photos (station_id, type, data) VALUES (?, ?, ?)').run(s.id, type, req.body);
+      db.prepare('UPDATE stations SET photo = ? WHERE id = ?').run(`/api/stations/${s.id}/photo?v=${sha256(req.body.toString('base64')).slice(0, 12)}`, s.id);
+    })();
+    res.json(stationAdmin(stationRow(s.id)));
+  });
+  admin.delete('/stations/:id/photo', (req, res) => {
+    const s = stationRow(id.parse(req.params.id));
+    db.transaction(() => { db.prepare('DELETE FROM station_photos WHERE station_id = ?').run(s.id); db.prepare('UPDATE stations SET photo = NULL WHERE id = ?').run(s.id); })();
+    res.json(stationAdmin(stationRow(s.id)));
   });
   const portBody = z.object({
     label: text(40).min(1, 'Enter a label.'), connector: z.enum(CONNECTOR_IDS as [string, ...string[]]), powerKw: z.number({ error: 'Enter the power.' }).positive('Enter the power.').max(500),
@@ -560,6 +588,7 @@ export function createApp(ctx: Ctx, clientDir?: string) {
       return;
     }
     const status = (err as any)?.status;
+    if (status === 413) { res.status(413).json({ code: 'TOO_BIG', message: 'That file is too big.' }); return; }
     if (status >= 400 && status < 500) { res.status(status).json({ code: 'BAD_REQUEST', message: "We couldn't read that request." }); return; }
     console.error(err);
     res.status(500).json({ code: 'SERVER', message: 'Something went wrong on our side. Try again.' });

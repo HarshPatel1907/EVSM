@@ -1,3 +1,8 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { openDb } from '../server/db.ts';
 import { createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -232,6 +237,21 @@ describe('operator console', () => {
     await admin.agent.post('/api/admin/stations').send({ ...S, openMin: 600, closeMin: 600 }).expect(400);
     await admin.agent.post('/api/admin/stations').send({ ...S, openMin: 600 }).expect(400);
   });
+  it('keeps a station photo, and refuses what is not one', async () => {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 7)]);
+    const put = (who: Driver, body: Buffer, type = 'image/png') => who.agent.put('/api/admin/stations/1/photo').set('Content-Type', type).send(body);
+    await put(d, png).expect(403);
+    await put(admin, Buffer.from('<svg onload="alert(1)"></svg>'), 'image/png').expect(400);
+    await put(admin, Buffer.concat([png, Buffer.alloc(1_000_000)])).expect(413);
+    const { photo } = (await put(admin, png).expect(200)).body;
+    expect((await d.agent.get('/api/stations/1')).body.photo).toBe(photo);
+    const r = await d.agent.get(photo).expect(200);
+    expect([r.headers['content-type'], r.headers['x-content-type-options'], r.body.length]).toEqual(['image/png', 'nosniff', png.length]);
+    expect((await put(admin, Buffer.concat([png, Buffer.from('x')]))).body.photo).not.toBe(photo);
+    await admin.agent.delete('/api/admin/stations/1/photo').expect(200);
+    await d.agent.get(photo).expect(404);
+    expect((await d.agent.get('/api/stations/1')).body.photo).toBeNull();
+  });
   it('tells booked drivers when a port is taken out of service, and lets them move or leave free', async () => {
     const b = await book(w, d, 20 * 60 / 20 * 1, 60);
     const p = (await admin.agent.get('/api/admin/stations')).body.flatMap((s: any) => s.ports).find((x: any) => x.id === portId(w, 'DEMQ11'));
@@ -247,5 +267,21 @@ describe('operator console', () => {
     const t = (await admin.agent.get('/api/admin/tickets')).body[0];
     await admin.agent.post(`/api/admin/tickets/${t.id}/reply`).send({ reply: 'It is in your wallet.' }).expect(200);
     expect((await d.agent.get('/api/tickets')).body[0]).toMatchObject({ status: 'resolved', reply: 'It is in your wallet.' });
+  });
+});
+
+describe('an older database', () => {
+  it('gets the newer columns when it is opened', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'zap-')), 'old.db');
+    const old = new Database(path);
+    old.exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO stations VALUES (1, 'Kept');
+      CREATE TABLE bookings (id INTEGER PRIMARY KEY, ref TEXT, user_id INTEGER, start_at INTEGER, status TEXT); INSERT INTO bookings (id, ref) VALUES (1, 'ZSOLD');`);
+    old.close();
+    for (let i = 0; i < 2; i++) { // The second time there is nothing left to add.
+      const db = openDb(path);
+      expect(db.prepare('SELECT name, photo FROM stations').get()).toEqual({ name: 'Kept', photo: null });
+      expect(db.prepare('SELECT ref, remind FROM bookings').get()).toEqual({ ref: 'ZSOLD', remind: 1 });
+      db.close();
+    }
   });
 });

@@ -27,8 +27,8 @@ export function seedDemo(ctx: Ctx): void {
   if (db.prepare('SELECT 1 FROM stations').get()) return;
   db.transaction(() => {
     STATIONS.forEach((s, i) => {
-      const sid = db.prepare(`INSERT INTO stations (name, landmark, address, city, lat, lng, operator, phone, open_min, close_min, amenities, created_at)
-        VALUES (?, ?, ?, 'Ahmedabad', ?, ?, ?, '', ?, ?, ?, ?)`).run(s.name, s.landmark, s.address, s.lat, s.lng, s.operator, s.hours?.[0] ?? null, s.hours?.[1] ?? null, JSON.stringify(s.amenities), ctx.now()).lastInsertRowid;
+      const sid = db.prepare(`INSERT INTO stations (name, landmark, address, city, lat, lng, operator, phone, open_min, close_min, amenities, created_at, photo)
+        VALUES (?, ?, ?, 'Ahmedabad', ?, ?, ?, '', ?, ?, ?, ?, ?)`).run(s.name, s.landmark, s.address, s.lat, s.lng, s.operator, s.hours?.[0] ?? null, s.hours?.[1] ?? null, JSON.stringify(s.amenities), ctx.now(), i % 2 ? '/demo/station-2.webp' : '/demo/station-1.webp').lastInsertRowid;
       s.ports.forEach(([connector, kw, price, ok = true], j) => {
         // Fixed, guessable codes such as DEMQ12, so the demo can be driven without a printed sticker.
         db.prepare('INSERT INTO ports (station_id, label, connector, power_kw, tariff_paise, in_service, code) VALUES (?, ?, ?, ?, ?, ?, ?)')

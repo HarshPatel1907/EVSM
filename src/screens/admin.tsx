@@ -1,14 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ChevronRight, Plus, Printer } from 'lucide-react';
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { AMENITIES, AMENITY_IDS, CONNECTOR_IDS, type Amenity, type BookingStatus, type Connector, type Port, type Ticket } from '../../shared/domain.ts';
-import { api, refresh, send, useUser } from '../api.ts';
+import { AMENITIES, AMENITY_IDS, CONNECTOR_IDS, PHOTO_MAX_BYTES, type Amenity, type BookingStatus, type Connector, type Port, type Ticket } from '../../shared/domain.ts';
+import { ApiError, api, refresh, send, useUser } from '../api.ts';
 import { ago, day, kw, kwh, money, phone, plug, range, statusPill } from '../format.ts';
 import { Alert, Button, Chips, Empty, Field, FormError, Loaded, Page, Pill, Sheet, fieldError, toast, useAction } from '../ui.tsx';
 
 interface AdminPort extends Port { stationId: number; inService: boolean; code: string; ocppId: string | null; ocppConnector: number; ocppStatus: string | null; ocppError: string | null; ocppKey?: string }
-interface AdminStation { id: number; name: string; landmark: string; address: string; city: string; lat: number; lng: number; operator: string; phone: string; openMin: number | null; closeMin: number | null; amenities: Amenity[]; active: boolean; ports: AdminPort[] }
+interface AdminStation { id: number; name: string; landmark: string; address: string; city: string; lat: number; lng: number; operator: string; phone: string; openMin: number | null; closeMin: number | null; amenities: Amenity[]; active: boolean; photo: string | null; ports: AdminPort[] }
 interface AdminBooking { id: number; ref: string; status: BookingStatus; startAt: number; endAt: number; amountPaise: number; fault: number; userName: string; userPhone: string | null; station: string; port: string }
 interface Overview { portsTotal: number; portsOffline: number; portsBusy: number; sessions: number; energyWh: number; revenuePaise: number; bookingsAhead: number; openTickets: number }
 
@@ -48,7 +48,7 @@ const toMin = (s: string) => (s ? Number(s.slice(0, 2)) * 60 + Number(s.slice(3)
 function StationEdit() {
   const { id } = useParams(), q = useAdmin<AdminStation[]>('stations');
   if (id === 'new') return <Page title="Add a station" back="/admin/stations"><StationForm /></Page>;
-  return <Page title="Edit station" back="/admin/stations"><Loaded q={q}>{(l) => { const s = l.find((x) => x.id === Number(id)); return s ? <div className="stack-l"><Ports s={s} /><StationForm key={s.id} s={s} /></div> : <Empty title="We can't find that station"><Link className="btn" to="/admin/stations">All stations</Link></Empty>; }}</Loaded></Page>;
+  return <Page title="Edit station" back="/admin/stations"><Loaded q={q}>{(l) => { const s = l.find((x) => x.id === Number(id)); return s ? <div className="stack-l"><Photo s={s} /><Ports s={s} /><StationForm key={s.id} s={s} /></div> : <Empty title="We can't find that station"><Link className="btn" to="/admin/stations">All stations</Link></Empty>; }}</Loaded></Page>;
 }
 
 function StationForm({ s }: { s?: AdminStation }) {
@@ -56,7 +56,7 @@ function StationForm({ s }: { s?: AdminStation }) {
   const [f, set] = useState({ name: s?.name ?? '', landmark: s?.landmark ?? '', address: s?.address ?? '', city: s?.city ?? '', lat: String(s?.lat ?? ''), lng: String(s?.lng ?? ''), operator: s?.operator ?? '', phone: s?.phone ?? '', amenities: s?.amenities ?? ([] as Amenity[]), active: s?.active ?? true, allDay: s ? s.openMin === null : true, open: hhmm(s?.openMin ?? 360), close: hhmm(s?.closeMin ?? 1320) });
   const t = (k: 'name' | 'landmark' | 'address' | 'city' | 'lat' | 'lng' | 'operator' | 'phone', label: string, p = {}) => <Field label={label} value={f[k]} onChange={(e) => set({ ...f, [k]: e.target.value })} error={fieldError(a.error, k)} {...p} />;
   const FIELDS = ['name', 'landmark', 'address', 'city', 'lat', 'lng', 'operator', 'phone', 'closeMin'];
-  return <form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => {
+  return <form className="stack card" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => {
     const n = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
     const r = await send<AdminStation>(s ? `/admin/stations/${s.id}` : '/admin/stations', { ...f, lat: n(f.lat), lng: n(f.lng), openMin: f.allDay ? null : toMin(f.open), closeMin: f.allDay ? null : toMin(f.close) }, s ? 'PUT' : 'POST');
     refresh('admin', 'stations', 'station'); toast(s ? 'Changes saved' : 'Station added. Now add its ports.'); if (!s) nav(`/admin/stations/${r.id}`, { replace: true }); }); }}>
@@ -72,13 +72,37 @@ function StationForm({ s }: { s?: AdminStation }) {
     <FormError error={a.error} fields={FIELDS} /><Button type="submit" busy={a.busy}>{s ? 'Save changes' : 'Add station'}</Button></form>;
 }
 
+/** Phone photos are several megabytes, so they're shrunk here before they're sent. */
+async function shrink(file: File): Promise<Blob> {
+  const img = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw new ApiError(400, 'NOT_A_PHOTO', "We can't read that file. Choose a JPEG, PNG or WebP photo."); });
+  for (const side of [1200, 900, 600]) {
+    const k = Math.min(1, side / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    const out = await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+    if (out && out.size < PHOTO_MAX_BYTES) return out;
+  }
+  throw new ApiError(413, 'TOO_BIG', 'That photo is too large. Choose a smaller one.');
+}
+function Photo({ s }: { s: AdminStation }) {
+  const a = useAction(), pick = useRef<HTMLInputElement>(null);
+  const done = (text: string) => { refresh('admin', 'stations', 'station', 'bookings', 'booking'); toast(text); };
+  return <section className="stack"><h2>Photo</h2>
+    {s.photo ? <div className="photo"><img src={s.photo} alt={`${s.name}, as drivers see it`} /></div> : <p className="muted">Drivers see a small map until you add a photo of the charging bays.</p>}
+    <FormError error={a.error} />
+    <input ref={pick} type="file" accept="image/*" hidden aria-label="Station photo" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void a.run(async () => { await send(`/admin/stations/${s.id}/photo`, await shrink(file), 'PUT'); done('Photo saved'); }); }} />
+    <div className="wrap"><Button kind="quiet short" busy={a.busy} onClick={() => pick.current!.click()}>{s.photo ? 'Change photo' : 'Add a photo'}</Button>
+      {s.photo && <Button kind="danger short" disabled={a.busy} onClick={() => void a.run(async () => { await send(`/admin/stations/${s.id}/photo`, {}, 'DELETE'); done('Photo removed'); })}>Remove photo</Button>}</div></section>;
+}
+
 function Ports({ s }: { s: AdminStation }) {
   const [edit, setEdit] = useState<AdminPort | 'new' | null>(null), [key, setKey] = useState<{ id: string; key: string } | null>(null);
   return <section className="stack"><div className="between"><h2>Ports</h2><Button kind="quiet short" onClick={() => setEdit('new')}>Add a port</Button></div>
     {s.ports.length ? <ul className="list">{s.ports.map((p) => <li key={p.id} className="item"><div className="grow"><p className="title">{p.label}, {plug(p.connector)}</p><p className="small muted">{kw(p.powerKw)}, {money(p.tariffPaise)}/kWh, code ZS-{p.code}</p>
       {p.ocppId && <p className="small muted">Charger {p.ocppId}: {p.ocppStatus}{p.ocppError && p.ocppError !== 'NoError' ? ` (${p.ocppError})` : ''}</p>}
       <div className="wrap"><button className="link" onClick={() => setEdit(p)} aria-label={`Edit ${p.label}`}>Edit</button><Link className="link" to={`/admin/ports/${p.id}/qr`} state={{ p, station: s.name }} aria-label={`Print the code for ${p.label}`}>Print code</Link></div></div>
-      <Pill tone={p.status === 'free' ? 'good' : p.status === 'busy' ? 'live' : 'bad'}>{!p.inService ? 'Out of service' : p.status === 'free' ? 'Free' : p.status === 'busy' ? 'In use' : 'Offline'}</Pill></li>)}</ul> : <p className="muted">Add a port so drivers can book here.</p>}
+      <Pill tone={p.status === 'free' ? 'good' : p.status === 'busy' ? 'live-tone' : 'bad'}>{!p.inService ? 'Out of service' : p.status === 'free' ? 'Free' : p.status === 'busy' ? 'In use' : 'Offline'}</Pill></li>)}</ul> : <p className="muted">Add a port so drivers can book here.</p>}
     {edit && <PortForm sid={s.id} p={edit === 'new' ? undefined : edit} close={(k) => { setEdit(null); if (k) setKey(k); }} />}
     {key && <Sheet title="Set up the charger" onClose={() => setKey(null)}><div className="stack"><p>Enter these in the charger's settings. The key is shown only once.</p><dl className="facts">
       <div><dt>Address</dt><dd><code>{`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ocpp`}</code></dd></div><div><dt>Charger ID</dt><dd><code>{key.id}</code></dd></div><div><dt>Key</dt><dd><code>{key.key}</code></dd></div><div><dt>Version</dt><dd>OCPP 1.6 JSON</dd></div></dl><Button block onClick={() => setKey(null)}>I've saved the key</Button></div></Sheet>}
@@ -106,7 +130,7 @@ function PortForm({ sid, p, close }: { sid: number; p?: AdminPort; close: (k?: {
 function Qr() {
   const { id } = useParams(), q = useAdmin<AdminStation[]>('stations', false);
   return <Page title="Charger code" back="/admin/stations"><Loaded q={q}>{(l) => { const s = l.find((x) => x.ports.some((p) => p.id === Number(id))), p = s?.ports.find((x) => x.id === Number(id)); return s && p ? <div className="stack">
-    <div className="stack-s sticker" style={{ textAlign: 'center' }}><img className="qr" src={`/api/admin/ports/${p.id}/qr.svg`} alt={`QR code for ${p.label}`} /><h2>ZS-{p.code}</h2><p>{s.name}, {p.label}, {plug(p.connector)}</p></div>
+    <div className="stack-s card centre"><img className="qr" src={`/api/admin/ports/${p.id}/qr.svg`} alt={`QR code for ${p.label}`} /><h2>ZS-{p.code}</h2><p>{s.name}, {p.label}, {plug(p.connector)}</p></div>
     <p className="small muted no-print">Print this and stick it on the port. Drivers scan it, or type the code, to start charging.</p><div className="no-print"><Button block onClick={() => window.print()}><Printer aria-hidden="true" />Print</Button></div></div> : <Empty title="We can't find that port" />; }}</Loaded></Page>;
 }
 

@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Car, ChevronRight, Plus } from 'lucide-react';
+import { ChevronRight, Plus } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { CONNECTORS, CONNECTOR_IDS, VEHICLE_CATALOG, type Connector, type Vehicle } from '../../shared/domain.ts';
 import { queryClient, refresh, send, useVehicles } from '../api.ts';
 import { plug } from '../format.ts';
-import { Plug } from '../icons.tsx';
+import { Glyph, Plug } from '../icons.tsx';
 import { Button, Chips, Empty, Field, FormError, Loaded, Page, Pill, Sheet, fieldError, toast, useAction } from '../ui.tsx';
 
 const num = (s: string) => (s.trim() === '' ? 0 : Number(s));
@@ -26,7 +26,7 @@ export function VehicleForm({ initial, onSaved, submit }: { initial?: Vehicle; o
   };
   const err = (n: string) => fieldError(a.error, n);
   return (
-    <form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => {
+    <form className="stack card" style={{ padding: 22 }} noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => {
       const body = { ...f, batteryKwh: num(f.batteryKwh), acKw: f.connectors.some(isAc) ? num(f.acKw) : 0, dcKw: f.connectors.some((c) => !isAc(c)) ? num(f.dcKw) : 0 };
       const v = await send<Vehicle>(initial ? `/vehicles/${initial.id}` : '/vehicles', body, initial ? 'PUT' : 'POST');
       await queryClient.invalidateQueries({ queryKey: ['vehicles'] });
@@ -64,9 +64,8 @@ export function VehicleForm({ initial, onSaved, submit }: { initial?: Vehicle; o
 export function SetupVehicle() {
   const nav = useNavigate(), next = useLocation().state?.from ?? '/';
   return (
-    <Page title="What do you drive?" back="/">
+    <Page title="What do you drive?" back="/" lead="We'll show the chargers that fit and estimate costs for your battery.">
       <div className="stack">
-        <p>We'll show the chargers that fit and estimate costs for your battery.</p>
         <VehicleForm submit="Add vehicle" onSaved={() => nav(next, { replace: true })} />
         <Button kind="quiet" block onClick={() => nav(next, { replace: true })}>Skip for now</Button>
       </div>
@@ -78,12 +77,12 @@ export function Vehicles() {
   const q = useVehicles();
   return (
     <Page title="Your vehicles" back="/profile" action={<Link to="/vehicles/new" className="icon-btn" aria-label="Add a vehicle"><Plus /></Link>}>
-      <Loaded q={q}>{(vs) => (vs.length ? <ul className="list">
-        {vs.map((v) => <li key={v.id}><Link className="item" to={`/vehicles/${v.id}`}>
-          <Car aria-hidden="true" /><div className="grow"><p className="title">{v.name}</p><p className="small muted">{v.regNo}, {v.batteryKwh} kWh</p></div>
-          {v.isDefault && <Pill tone="live">Default</Pill>}<ChevronRight size={20} aria-hidden="true" />
+      <Loaded q={q}>{(vs) => (vs.length ? <ul className="cards">
+        {vs.map((v) => <li key={v.id} className="card" style={{ paddingBlock: 6 }}><Link className="item" to={`/vehicles/${v.id}`}>
+          <span className="round b"><Glyph name="car" size={26} /></span><div className="grow"><p className="title">{v.name}</p><p className="small muted">{v.regNo}, {v.batteryKwh} kWh</p></div>
+          {v.isDefault && <Pill tone="live-tone">Default</Pill>}<ChevronRight size={20} aria-hidden="true" />
         </Link></li>)}
-      </ul> : <Empty title="No vehicles yet"><p>Add one to see which chargers fit and to book a slot.</p><Link className="btn" to="/vehicles/new">Add a vehicle</Link></Empty>)}</Loaded>
+      </ul> : <Empty icon="carOutline" title="No vehicles yet"><p>Add one to see which chargers fit and to book a slot.</p><Link className="btn" to="/vehicles/new">Add a vehicle</Link></Empty>)}</Loaded>
     </Page>
   );
 }
@@ -103,7 +102,7 @@ export function EditVehicle() {
           <Button kind="danger" block onClick={() => setAsking(true)}>Remove vehicle</Button>
           {asking && <Sheet title={`Remove ${v.name}?`} onClose={() => setAsking(false)}><div className="stack">
             <p>Past sessions and receipts stay in your history.</p><FormError error={a.error} />
-            <Button kind="danger" block busy={a.busy} onClick={() => void a.run(async () => { await send(`/vehicles/${v.id}`, {}, 'DELETE'); refresh('vehicles'); toast('Vehicle removed'); nav('/vehicles', { replace: true }); })}>Remove vehicle</Button>
+            <Button kind="red" block busy={a.busy} onClick={() => void a.run(async () => { await send(`/vehicles/${v.id}`, {}, 'DELETE'); refresh('vehicles'); toast('Vehicle removed'); nav('/vehicles', { replace: true }); })}>Remove vehicle</Button>
             <Button kind="quiet" block onClick={() => setAsking(false)}>Keep it</Button>
           </div></Sheet>}
         </div>;

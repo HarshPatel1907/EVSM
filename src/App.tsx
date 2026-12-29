@@ -1,8 +1,10 @@
+import type { Booking } from '../shared/domain.ts';
 import { Component, Suspense, lazy, useEffect, useRef, type ReactNode } from 'react';
-import { CalendarDays, House, Search as SearchIcon, User as UserIcon } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigationType } from 'react-router';
 import { UserContext, signedOut, useBookings, useConfig, useMe } from './api.ts';
-import { Logo } from './icons.tsx';
+import { day, time } from './format.ts';
+import { Glyph, Logo, Mark } from './icons.tsx';
 import { DemoGateway } from './payment.tsx';
 import * as Account from './screens/account.tsx';
 import * as Auth from './screens/auth.tsx';
@@ -40,9 +42,31 @@ function RouteFocus() {
   return null;
 }
 
-const TABS = [{ to: '/', icon: House, label: 'Home' }, { to: '/search', icon: SearchIcon, label: 'Search' }, { to: '/bookings', icon: CalendarDays, label: 'Bookings' }, { to: '/profile', icon: UserIcon, label: 'Profile' }];
-const WithTabs = () => <div className="has-tabs"><Outlet /><nav className="tabbar" aria-label="Main"><div className="brand"><Logo size={22} /></div>
-  {TABS.map(({ to, icon: I, label }) => <NavLink key={to} to={to} end><I size={22} aria-hidden="true" />{label}</NavLink>)}</nav></div>;
+const TABS = [{ to: '/', icon: 'home', label: 'Home' }, { to: '/search', icon: 'search', label: 'Search' }, { to: '/bookings', icon: 'calendar', label: 'Bookings' }, { to: '/profile', icon: 'user', label: 'Profile' }] as const;
+
+/** The booking the driver most likely opened the app for, one tap away on every main screen. */
+function Live({ b }: { b: Booking }) {
+  const on = b.status === 'charging', soc = Math.round(b.session?.soc ?? 0);
+  return (
+    <Link className="live" to={on ? `/bookings/${b.id}/charging` : b.can.scan ? `/bookings/${b.id}/scan` : `/bookings/${b.id}`}>
+      <i><Glyph name={on ? 'bolt' : 'charger'} size={22} /></i>
+      <span className="grow"><strong>{on ? 'Charging now' : b.can.scan ? 'Your slot is ready' : `Charging ${day(b.startAt).toLowerCase()} at ${time(b.startAt)}`}</strong><span>{b.can.scan ? `Scan ${b.port.label}, ${b.station.name}` : `${b.station.name}, ${b.port.label}`}</span></span>
+      {on ? <><span className="pct">{soc}%</span><u style={{ transform: `scaleX(${soc / 100})` }} /></> : <ChevronRight aria-hidden="true" />}
+    </Link>
+  );
+}
+function WithTabs() {
+  const { pathname } = useLocation(), active = useBookings('active').data;
+  const b = pathname === '/bookings' ? undefined : active?.find((x) => x.status === 'charging') ?? active?.[0];
+  return (
+    <div className={`has-tabs${b ? ' has-live' : ''}`}>
+      <Outlet />
+      {b && <Live b={b} />}
+      <nav className="tabbar" aria-label="Main"><div className="brand"><Logo /></div><span className="ind" style={{ '--t': TABS.findIndex((t) => t.to === pathname) } as React.CSSProperties} />
+        {TABS.map((t) => <NavLink key={t.to} to={t.to} end><Glyph name={t.icon} size={27} />{t.label}</NavLink>)}</nav>
+    </div>
+  );
+}
 
 /** Signed-in pages only. Remembers where the driver was heading. */
 function Private() {
@@ -61,8 +85,8 @@ export function App() {
   const me = useMe(), demo = useConfig().data?.demo, on = online.use(), { pathname } = useLocation();
   if (me.data === undefined) {
     return me.error && !me.isFetching
-      ? <main className="page"><Empty title="We can't reach ZapStation"><p>{me.error.message}</p><Button onClick={() => void me.refetch()}>Try again</Button></Empty></main>
-      : <div className="boot" role="status" aria-label="Loading ZapStation"><Logo light size={40} /></div>;
+      ? <main className="page"><Empty title="We can't reach Zapstation"><p>{me.error.message}</p><Button onClick={() => void me.refetch()}>Try again</Button></Empty></main>
+      : <div className="boot" role="status" aria-label="Loading Zapstation"><Mark size={92} /></div>;
   }
   return (
     <div className="app">

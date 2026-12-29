@@ -35,11 +35,15 @@ function summarise(ctx: Ctx, s: any, userId: number, at: { lat: number; lng: num
   else if (online === 0) status = 'offline';
   else if (free === 0) status = 'occupied';
   else if (online > 1 && free <= Math.max(1, Math.floor(online / 3))) status = 'limited';
+  const count = (c: Connector, x: Port['status']) => ports.filter((p) => p.connector === c && p.status === x).length;
+  const connectors = [...new Set(ports.map((p) => p.connector))];
   return {
     id: s.id, name: s.name, landmark: s.landmark, address: s.address, city: s.city, lat: s.lat, lng: s.lng, operator: s.operator,
     amenities: JSON.parse(s.amenities) as Amenity[], openMin: s.open_min, closeMin: s.close_min, status,
     freePorts: status === 'closed' ? 0 : free, totalPorts: ports.length,
-    connectors: [...new Set(ports.map((p) => p.connector))] as Connector[],
+    connectors, photo: s.photo,
+    // Nothing is free at a closed station, whatever its ports say.
+    plugs: connectors.map((c) => ({ connector: c, free: status === 'closed' ? 0 : count(c, 'free'), busy: count(c, 'busy'), offline: count(c, 'offline') + (status === 'closed' ? count(c, 'free') : 0) })),
     minTariffPaise: ports.length ? Math.min(...ports.map((p) => p.tariffPaise)) : null,
     maxPowerKw: Math.max(0, ...ports.map((p) => p.powerKw)),
     rating: rating.a === null ? null : Math.round(rating.a * 10) / 10, reviewCount: rating.n,

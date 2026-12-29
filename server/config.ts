@@ -34,7 +34,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePath: env.DATABASE_PATH || 'data/zapstation.db',
     simSpeed: Number(env.SIM_SPEED || 60),
     company: {
-      name: env.COMPANY_NAME || 'ZapStation', gstin: env.COMPANY_GSTIN || null,
+      name: env.COMPANY_NAME || 'Zapstation', gstin: env.COMPANY_GSTIN || null,
       supportEmail: env.SUPPORT_EMAIL || 'support@example.com', supportPhone: env.SUPPORT_PHONE ?? '',
     },
     adminPhones: (env.ADMIN_PHONES ?? '').split(',').map((s) => s.trim()).filter(Boolean),

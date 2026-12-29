@@ -3,10 +3,11 @@ import type { Page } from '@playwright/test';
 import { booked, call, driver, expect, test } from './helpers.ts';
 
 /** Every screen, on a phone and a desktop: no accessibility faults, nothing wider than the screen, nothing crashed. */
-async function check(page: Page, path: string) {
+async function check(page: Page, path: string, open?: () => Promise<unknown>) {
   await page.goto(path);
   await expect(page.locator('h1').first()).toBeAttached();
   await expect(page.locator('.skel')).toHaveCount(0);
+  if (open) { await open(); await expect(page.getByRole('dialog')).toBeVisible(); }
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   // Pins sit where the stations are, so they can overlap. The list beside the map offers the same stations.
   for (const v of r.violations) if (v.id === 'target-size') v.nodes = v.nodes.filter((n) => !n.html.includes('leaflet-marker'));
@@ -32,6 +33,17 @@ test('charging screens', async ({ page }) => {
   await check(page, `/bookings/${b.id}/scan`);
   await call(page, `/bookings/${b.id}/start`, { code: b.port.demoCode, soc: 5 });
   await check(page, `/bookings/${b.id}/charging`);
+  await check(page, `/bookings/${b.id}/charging`, () => page.getByRole('button', { name: 'Stop charging' }).click());
   await call(page, `/bookings/${b.id}/stop`, {});
   await check(page, `/bookings/${b.id}`);
+});
+test('sheets', async ({ page }) => {
+  const d = await driver(page, { money: 9000 }), b = await booked(page, d.vehicleId, 3, { inSlots: 12 }), tap = (name: string | RegExp) => () => page.getByRole('button', { name }).click();
+  await check(page, '/', tap(/^Your location/));
+  await check(page, '/search', tap('Filters'));
+  await check(page, '/profile', tap('Log out'));
+  await check(page, '/wallet', tap('Add money'));
+  await check(page, '/account', tap('Delete account'));
+  await check(page, `/bookings/${b.id}`, tap('Cancel booking'));
+  await check(page, `/vehicles/${d.vehicleId}`, tap('Remove vehicle'));
 });

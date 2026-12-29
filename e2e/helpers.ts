@@ -45,6 +45,14 @@ export async function driver(page: Page, o: { phone?: string; vehicle?: boolean;
 }
 const SLOT = 30 * 60_000;
 export const nowSlot = () => Math.floor((Date.now() + Number(process.env.E2E_OFFSET ?? 0)) / SLOT) * SLOT;
+export const at = (t: number) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).format(t);
+/** Opens the right part of the day and taps the half hour that starts at `t`. */
+export async function tapSlot(page: Page, t: number) {
+  const h = new Date(t + 330 * 60_000).getUTCHours(), tab = page.getByRole('tab', { name: h < 6 ? 'Night' : h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening' });
+  await expect(page.locator('.slots button').first()).toBeVisible();
+  if (await tab.count()) await tab.click();
+  await page.getByRole('button', { name: `${at(t)} to ${at(t + SLOT)}` }).click();
+}
 /** Each spec books its own station, so bookings never collide. Finds the first free port with a connector. */
 export async function booked(page: Page, vehicleId: number, station: number, o: { inSlots?: number; minutes?: number; pay?: boolean; connector?: string } = {}) {
   const st = await call(page, `/stations/${station}`), startAt = nowSlot() + (o.inSlots ?? 0) * SLOT, minutes = o.minutes ?? 60;

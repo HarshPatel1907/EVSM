@@ -3,55 +3,50 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import type { User } from '../../shared/domain.ts';
 import { send, setUser } from '../api.ts';
 import { phone as showPhone } from '../format.ts';
-import { Logo, Plug } from '../icons.tsx';
+import { Glyph, Mark } from '../icons.tsx';
 import { Alert, Button, Field, FormError, Page, fieldError, toast, useAction, useTitle } from '../ui.tsx';
 
 type Purpose = 'signup' | 'login' | 'reset';
 interface OtpState { phone: string; purpose: Purpose; demoCode?: string; from?: string }
 
 export function Welcome() {
-  useTitle('ZapStation');
+  useTitle('Zapstation');
   const from = useLocation().state;
   return (
-    <main className="stage welcome">
-      <div className="stage-in">
-        <Logo light size={26} />
-        <div className="welcome-plug" style={{ color: 'var(--electric)' }}><Plug type="CCS2" size={300} pins="var(--lime)" /></div>
-        <div className="stack">
-          <h1>Find. Book. Charge.</h1>
-          <p className="muted">See which chargers are free, book the time you want, and pay for the energy you use.</p>
-          <div className="stack-s" style={{ marginTop: 8 }}>
-            <Link className="btn block" to="/signup" state={from}>Create an account</Link>
-            <Link className="btn ghost-white block" to="/login" state={from}>Log in</Link>
-          </div>
-        </div>
+    <main className="splash">
+      <div><span className="logo"><i /><i /><Mark size={92} /></span>
+        <h1>Zapstation</h1><p className="muted">Powering your journey</p></div>
+      <div className="foot stack-s">
+        <Link className="btn block" to="/signup" state={from}>Let's get started</Link>
+        <Link className="btn quiet block" to="/login" state={from}>I already have an account</Link>
       </div>
     </main>
   );
 }
 
 const PhoneField = ({ value, onChange, error }: { value: string; onChange: (v: string) => void; error: string | null }) => (
-  <Field label="Mobile number" prefix="+91" type="tel" inputMode="tel" autoComplete="tel-national" required value={value} onChange={(e) => onChange(e.target.value)} error={error} maxLength={16} />
+  <Field label="Mobile number" className="input tel" prefix={<><Glyph name="call" />+91</>} placeholder="Enter your number" type="tel" inputMode="tel" autoComplete="tel-national" required value={value} onChange={(e) => onChange(e.target.value)} error={error} maxLength={16} />
 );
 const AuthForm = ({ onSubmit, children }: { onSubmit: () => void; children: ReactNode }) => (
-  <form className="stack" noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); onSubmit(); }}>{children}</form>
+  <form className="stack card" style={{ padding: 22 }} noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); onSubmit(); }}>{children}</form>
 );
 
 export function Login() {
   const nav = useNavigate(), state = useLocation().state as { from?: string; phone?: string } | null;
-  const [phone, setPhone] = useState(state?.phone ?? ''), [password, setPassword] = useState('');
-  const a = useAction(), code = useAction();
+  const [phone, setPhone] = useState(state?.phone ?? ''), [password, setPassword] = useState(''), [withPassword, setWith] = useState(false);
+  const a = useAction();
   return (
-    <Page title="Log in" back="/welcome">
-      <AuthForm onSubmit={() => void a.run(async () => { setUser(await send<User>('/auth/login', { phone, password })); nav(state?.from ?? '/', { replace: true }); })}>
-        <PhoneField value={phone} onChange={setPhone} error={fieldError(a.error, 'phone') ?? fieldError(code.error, 'phone')} />
-        <Field label="Password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} error={fieldError(a.error, 'password')} />
-        <FormError error={a.error ?? code.error} fields={['phone', 'password']} />
-        <Button type="submit" block busy={a.busy}>Log in</Button>
-        <Button kind="quiet" block busy={code.busy} onClick={() => { a.setError(null); void code.run(async () => {
-          const r = await send<{ demoCode?: string }>('/auth/otp', { phone, purpose: 'login' });
-          nav('/verify', { state: { phone, purpose: 'login', from: state?.from, ...r } satisfies OtpState });
-        }); }}>Text me a code instead</Button>
+    <Page title="Let's sign you in" back="/welcome" lead="Enter the mobile number you signed up with.">
+      <AuthForm onSubmit={() => void a.run(async () => {
+        if (withPassword) { setUser(await send<User>('/auth/login', { phone, password })); nav(state?.from ?? '/', { replace: true }); return; }
+        const r = await send<{ demoCode?: string }>('/auth/otp', { phone, purpose: 'login' });
+        nav('/verify', { state: { phone, purpose: 'login', from: state?.from, ...r } satisfies OtpState });
+      })}>
+        <PhoneField value={phone} onChange={setPhone} error={fieldError(a.error, 'phone')} />
+        {withPassword && <Field label="Password" type="password" autoComplete="current-password" autoFocus required value={password} onChange={(e) => setPassword(e.target.value)} error={fieldError(a.error, 'password')} />}
+        <FormError error={a.error} fields={withPassword ? ['phone', 'password'] : ['phone']} />
+        <Button type="submit" block busy={a.busy}>{withPassword ? 'Log in' : 'Text me a code'}</Button>
+        <Button kind="quiet" block onClick={() => { a.setError(null); setWith(!withPassword); }}>{withPassword ? 'Text me a code instead' : 'Log in with a password'}</Button>
         <div className="between"><Link className="link" to="/forgot" state={{ phone }}>Forgot password?</Link><Link className="link" to="/signup" state={state}>Create an account</Link></div>
       </AuthForm>
     </Page>
@@ -63,7 +58,7 @@ export function Signup() {
   const [f, set] = useState({ name: '', phone: '', email: '', password: '' });
   const a = useAction();
   return (
-    <Page title="Create an account" back="/welcome">
+    <Page title="Create your account" back="/welcome" lead="Book chargers around Ahmedabad and pay for the energy you use.">
       <AuthForm onSubmit={() => void a.run(async () => {
         const r = await send<{ demoCode?: string }>('/auth/signup', f);
         nav('/verify', { state: { phone: f.phone, purpose: 'signup', from: state?.from, ...r } satisfies OtpState });
@@ -96,15 +91,17 @@ export function Verify() {
   });
   const pretty = showPhone(s.phone.replace(/\D/g, '').slice(-10));
   return (
-    <Page title="Enter the code" back="/login">
+    <Page title="Enter your code" back="/login" lead={s.purpose === 'signup' ? <>We sent it to <strong>{pretty}</strong>.</> : <>If <strong>{pretty}</strong> has an account, we've sent it a code.</>}>
       <AuthForm onSubmit={() => verify(code)}>
-        <p>{s.purpose === 'signup' ? <>We sent a 6-digit code to {pretty}.</> : <>If {pretty} has an account, we've sent it a 6-digit code.</>}</p>
         {demo && <Alert tone="info">Demo mode doesn't send texts. Your code is <strong data-testid="demo-code">{demo}</strong>.</Alert>}
-        <Field label="6-digit code" className="otp" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={code} error={fieldError(a.error, 'code')}
-          onChange={(e) => { const v = e.target.value.replace(/\D/g, ''); setCode(v); if (v.length === 6) verify(v); }} />
+        <div className="stack-s"><div className="otp">
+          <input aria-label="6-digit code" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={code} aria-invalid={a.error ? true : undefined} aria-describedby="otp-error"
+            onChange={(e) => { const v = e.target.value.replace(/\D/g, ''); setCode(v); a.setError(null); if (v.length === 6) verify(v); }} />
+          <div aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <span key={i} className={i === Math.min(code.length, 5) ? 'now' : ''}>{code[i]}</span>)}</div></div>
+          <p className="error-text centre" id="otp-error" role="alert">{fieldError(a.error, 'code')}</p></div>
         <FormError error={a.error} fields={['code']} />
         <Button type="submit" block busy={a.busy} disabled={code.length < 6}>Verify</Button>
-        <button type="button" className="link" disabled={wait > 0 || again.busy} onClick={() => void again.run(async () => {
+        <button type="button" className="link" style={{ justifySelf: 'center' }} disabled={wait > 0 || again.busy} onClick={() => void again.run(async () => {
           const r = await send<{ demoCode?: string }>('/auth/otp', { phone: s.phone, purpose: s.purpose });
           setDemo(r.demoCode); setCode(''); setWait(30); a.setError(null); toast('New code sent');
         })}>{wait > 0 ? `Send a new code in ${wait} s` : 'Send a new code'}</button>
@@ -119,12 +116,11 @@ export function Forgot() {
   const [phone, setPhone] = useState<string>(useLocation().state?.phone ?? '');
   const a = useAction();
   return (
-    <Page title="Reset your password" back="/login">
+    <Page title="Reset your password" back="/login" lead="We'll text a code to confirm it's you.">
       <AuthForm onSubmit={() => void a.run(async () => {
         const r = await send<{ demoCode?: string }>('/auth/otp', { phone, purpose: 'reset' });
         nav('/verify', { state: { phone, purpose: 'reset', ...r } satisfies OtpState });
       })}>
-        <p>Enter your mobile number and we'll send a code to confirm it's you.</p>
         <PhoneField value={phone} onChange={setPhone} error={fieldError(a.error, 'phone')} />
         <FormError error={a.error} fields={['phone']} />
         <Button type="submit" block busy={a.busy}>Send code</Button>
@@ -139,12 +135,12 @@ export function Reset() {
   const a = useAction();
   if (!t) return <Navigate to="/forgot" replace />;
   return (
-    <Page title="Choose a new password" back="/login">
+    <Page title="Choose a new password" back="/login" lead="Your other devices will be logged out.">
       <AuthForm onSubmit={() => void a.run(async () => {
         const r = await send<{ user: User }>('/auth/reset', { resetToken: t, password });
         setUser(r.user); toast('Password changed'); nav('/', { replace: true });
       })}>
-        <Field label="New password" type="password" autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} error={fieldError(a.error, 'password')} hint="At least 8 characters. Other devices will be logged out." />
+        <Field label="New password" type="password" autoComplete="new-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} error={fieldError(a.error, 'password')} hint="At least 8 characters" />
         <FormError error={a.error} fields={['password']} />
         <Button type="submit" block busy={a.busy}>Save password</Button>
       </AuthForm>

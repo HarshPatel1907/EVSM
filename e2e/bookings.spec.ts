@@ -1,16 +1,16 @@
-import { another, booked, call, driver, expect, nowSlot, test } from './helpers.ts';
+import { another, at, booked, call, driver, expect, nowSlot, tapSlot, test } from './helpers.ts';
 
-const at = (t: number) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).format(t);
 const SLOT = 30 * 60_000;
 
 test('two drivers want the same slot: one gets it, the other is offered what is left', async ({ page, browser }) => {
   await driver(page);
   await page.goto('/stations/7/book');
   const t = nowSlot() + 6 * SLOT;
-  await page.getByRole('radio', { name: at(t), exact: true }).click();
+  await tapSlot(page, t);
+  await tapSlot(page, t + SLOT);
   const other = await another(browser), o = await driver(other, { money: 5000 });
   await booked(other, o.vehicleId, 7, { inSlots: 6 });
-  await page.getByRole('button', { name: 'Reserve now' }).click();
+  await page.getByRole('button', { name: 'Review and pay' }).click();
   await expect(page.getByText('Someone just booked that time.')).toBeVisible();
   await page.locator('.dock .chip').first().click();
   await expect(page.getByRole('heading', { name: 'Review and pay' })).toBeVisible();
@@ -37,9 +37,9 @@ test('an unpaid slot that runs out says so', async ({ page }) => {
 test('move a booking, then cancel it for a full refund', async ({ page }) => {
   const d = await driver(page, { money: 3000 }), b = await booked(page, d.vehicleId, 5, { inSlots: 8 });
   await page.goto('/bookings');
-  await page.getByRole('link', { name: /Navrangpura/ }).click();
+  await page.locator('.book .info').filter({ hasText: 'Navrangpura' }).click();
   await page.getByRole('link', { name: 'Move to another time' }).click();
-  await page.getByRole('radio', { name: at(b.startAt + 4 * SLOT), exact: true }).click();
+  await tapSlot(page, b.startAt + 4 * SLOT);
   await page.getByRole('button', { name: /^Move to today/i }).click();
   await expect(page.getByText('Booking moved')).toBeVisible();
   await expect(page.getByText(new RegExp(`Today, ${at(b.startAt + 4 * SLOT)} to`))).toBeVisible();
@@ -101,4 +101,42 @@ test("someone else's booking can't be opened", async ({ page, browser }) => {
   await other.goto(`/bookings/${b.id}`);
   await expect(other.getByRole('heading', { name: "We can't find that" })).toBeVisible();
   await other.context().close();
+});
+
+test('choose up to two hours by tapping slots, and turn the reminder off', async ({ page }) => {
+  await driver(page, { money: 9000 });
+  await page.goto('/stations/3/book');
+  const t = nowSlot() + 6 * SLOT, on = page.locator('.slots [aria-pressed=true]'), hint = page.locator('.hint');
+  for (let i = 0; i < 4; i++) await tapSlot(page, t + i * SLOT);
+  await expect(on).toHaveCount(4);
+  await expect(hint).toHaveText(`${at(t)} to ${at(t + 4 * SLOT)}, 2 h`);
+  await tapSlot(page, t + 4 * SLOT); // A fifth can't be added, so the choice starts again from there.
+  await expect(on).toHaveCount(1);
+  await tapSlot(page, t + 3 * SLOT); // The slot before joins on too.
+  await expect(on).toHaveCount(2);
+  await tapSlot(page, t + 4 * SLOT);
+  await tapSlot(page, t + 3 * SLOT);
+  await expect(on).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Pick a slot' })).toBeDisabled();
+  await tapSlot(page, t);
+  await page.getByRole('switch', { name: 'Remind me 30 min before' }).uncheck();
+  const [r] = await Promise.all([page.waitForRequest((x) => x.method() === 'POST' && x.url().endsWith('/api/bookings')), page.getByRole('button', { name: 'Review and pay' }).click()]);
+  expect(r.postDataJSON()).toMatchObject({ startAt: t, minutes: 30, remind: false });
+  await expect(page.getByRole('heading', { name: 'Review and pay' })).toBeVisible();
+});
+
+test('cancel straight from the bookings list', async ({ page }) => {
+  const d = await driver(page, { money: 3000 });
+  await booked(page, d.vehicleId, 3, { inSlots: 16 });
+  await page.goto('/bookings');
+  await page.getByRole('link', { name: 'Cancel' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Keep it' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel booking' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel booking' }).click();
+  await expect(page.getByText(/went back to your wallet/)).toBeVisible();
+  await page.goto('/bookings');
+  await expect(page.getByRole('heading', { name: 'No bookings yet' })).toBeVisible();
+  await page.getByRole('tab', { name: 'History' }).click();
+  await expect(page.locator('.book')).toHaveCount(1);
 });

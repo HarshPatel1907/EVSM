@@ -33,13 +33,15 @@ test('sign up, add a car, book, pay after a decline, charge, stop, rate, get a r
 
   // Straight back to the station they first asked for.
   await expect(page).toHaveURL('/stations/2');
-  await expect(page.getByRole('button', { name: /CHAdeMO/ })).toBeDisabled();
-  await page.getByRole('button', { name: /^Port 2, CCS2/ }).click();
-  await expect(page.getByRole('radio', { name: /^Port 2, CCS2/ })).toBeChecked();
-  await expect(page.getByRole('button', { name: 'Reserve now' })).toBeDisabled();
-  await page.getByRole('radio', { name: 'Now', exact: true }).click();
-  await expect(page.getByText(/^Up to ₹/)).toBeVisible();
+  await expect(page.getByRole('radio', { name: /CHAdeMO/ })).toBeDisabled();
+  await page.getByRole('radio', { name: /^Port 2, CCS2/ }).click();
   await page.getByRole('button', { name: 'Reserve now' }).click();
+  await expect(page.getByRole('radio', { name: /^Port 2, CCS2/ })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pick a slot' })).toBeDisabled();
+  await page.getByRole('button', { name: /^Now to/ }).click();
+  await page.locator('.slots button').nth(1).click();
+  await expect(page.getByText(/^Up to ₹/)).toBeVisible();
+  await page.getByRole('button', { name: 'Review and pay' }).click();
 
   await expect(page.getByRole('timer')).toBeVisible();
   await expect(page.getByRole('radio', { name: /Wallet/ })).toBeDisabled();
@@ -58,7 +60,7 @@ test('sign up, add a car, book, pay after a decline, charge, stop, rate, get a r
   await page.getByRole('link', { name: 'Scan the charger' }).click();
   const box = page.getByLabel('Or type the code under the QR');
   await box.fill('NOPE'); await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByText("That isn't a ZapStation code.")).toBeVisible();
+  await expect(page.getByText("That isn't a Zapstation code.")).toBeVisible();
   await box.fill('ZS-DEMQ11'); await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByText('That charger is at a different station')).toBeVisible();
   await box.fill('zs-demq21'); await page.getByRole('button', { name: 'Continue' }).click();
@@ -84,7 +86,7 @@ test('sign up, add a car, book, pay after a decline, charge, stop, rate, get a r
   await page.getByRole('button', { name: 'Send rating' }).click();
   await expect(page.getByText('You rated this station 4 out of 5.')).toBeVisible();
   const file = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Download receipt' }).click()]);
-  expect(file[0].suggestedFilename()).toMatch(/^ZapStation-ZS\w+\.pdf$/);
+  expect(file[0].suggestedFilename()).toMatch(/^Zapstation-ZS\w+\.pdf$/);
 
   // The money adds up: what was prepaid is what was used plus what came back.
   const [b] = await call(page, '/bookings?tab=history'), w = await call(page, '/wallet');

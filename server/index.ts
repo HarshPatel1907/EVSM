@@ -18,7 +18,7 @@ if (config.demo) seedDemo(ctx);
 const server = createServer(createApp(ctx, join(import.meta.dirname, 'client')));
 ctx.chargers.attach(server, ctx);
 const timer = setInterval(() => { try { tick(ctx); } catch (e) { console.error('tick', e); } }, 5_000);
-server.listen(config.port, () => console.log(`ZapStation on port ${config.port} (${config.demo ? 'demo' : 'live'} mode)`));
+server.listen(config.port, () => console.log(`Zapstation on port ${config.port} (${config.demo ? 'demo' : 'live'} mode)`));
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => {

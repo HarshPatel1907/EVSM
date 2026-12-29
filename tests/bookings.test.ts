@@ -194,6 +194,12 @@ describe('changing plans', () => {
     w.go(5);
     expect(await reminders()).toBe(1);
   });
+  it('sends no reminder when the driver turned it off', async () => {
+    const h = (await a.agent.post('/api/bookings').send({ portId: portId(w, 'DEMQ11'), vehicleId: a.vehicleId, startAt: T0 + 60 * MIN, minutes: 60, remind: false }).expect(201)).body;
+    await a.agent.post(`/api/bookings/${h.id}/pay`).send({ method: 'wallet' }).expect(200);
+    w.go(35);
+    expect((await a.agent.get('/api/notifications')).body.some((n: any) => n.title.startsWith('Charging at'))).toBe(false);
+  });
 });
 
 describe('charging', () => {
@@ -311,9 +317,13 @@ describe('finding a station', () => {
     await book(w, a, 0, 60, 'DEMQ51');
     const nav = (await list('q=navrangpura'))[0];
     expect(nav).toMatchObject({ status: 'limited', freePorts: 1, totalPorts: 2 });
+    expect(nav.plugs).toEqual([{ connector: 'CCS2', free: 0, busy: 1, offline: 0 }, { connector: 'TYPE2', free: 1, busy: 0, offline: 0 }]);
+    expect((await list('q=maninagar station'))[0].plugs[1]).toEqual({ connector: 'CCS2', free: 0, busy: 0, offline: 1 });
     await a.agent.put('/api/stations/5/favourite').expect(200);
     expect((await list('saved=1')).map((s: any) => s.id)).toEqual([5]);
     w.go(14 * 60);
-    expect((await list('q=vastrapur'))[0].status).toBe('closed');
+    const shut = (await list('q=vastrapur'))[0];
+    expect(shut.status).toBe('closed');
+    expect(shut.plugs.every((p: any) => p.free === 0)).toBe(true);
   });
 });

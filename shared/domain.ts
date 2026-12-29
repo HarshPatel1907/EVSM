@@ -37,6 +37,7 @@ export const EARLY_MINUTES = 10;
 export const FREE_CANCEL_MINUTES = 30;
 export const LATE_FEE_PAISE = 5_000;
 export const REMINDER_MINUTES = 30;
+export const PHOTO_MAX_BYTES = 1_000_000;
 export const TOPUP_MIN_PAISE = 10_000;
 export const TOPUP_MAX_PAISE = 1_000_000;
 export const GST_RATE = 0.18;
@@ -71,7 +72,9 @@ export interface StationSummary {
   operator: string; amenities: Amenity[]; openMin: number | null; closeMin: number | null;
   status: StationStatus; freePorts: number; totalPorts: number; connectors: Connector[];
   minTariffPaise: number | null; maxPowerKw: number; rating: number | null; reviewCount: number;
-  distanceKm: number | null; favourite: boolean;
+  distanceKm: number | null; favourite: boolean; photo: string | null;
+  /** Free, busy and offline ports for each connector, for the dots on a station card. */
+  plugs: { connector: Connector; free: number; busy: number; offline: number }[];
 }
 export interface Review { id: number; name: string; rating: number; comment: string; createdAt: number }
 export interface StationDetail extends StationSummary { phone: string; ports: Port[]; reviews: Review[] }
@@ -84,7 +87,7 @@ export interface Booking {
   id: number; ref: string; status: BookingStatus; startAt: number; endAt: number; arriveBy: number | null;
   tariffPaise: number; amountPaise: number; feePaise: number; refundPaise: number;
   holdExpiresAt: number | null; paymentMethod: 'wallet' | 'gateway' | null; fault: boolean; createdAt: number;
-  station: { id: number; name: string; landmark: string; address: string; lat: number; lng: number; phone: string };
+  station: { id: number; name: string; landmark: string; address: string; lat: number; lng: number; phone: string; photo: string | null };
   /** `demoCode` stands in for the sticker on the charger, and is only sent in demo mode. */
   port: { id: number; label: string; connector: Connector; powerKw: number; demoCode?: string };
   vehicle: { id: number; name: string; regNo: string; batteryKwh: number };

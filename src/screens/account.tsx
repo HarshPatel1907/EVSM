@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { BarChart3, Bell, CalendarDays, Car, ChevronRight, CircleHelp, CreditCard, FileText, Heart, LifeBuoy, LogOut, Settings, ShieldCheck, SlidersHorizontal, Wallet as WalletIcon, Wrench, Zap } from 'lucide-react';
+import { BarChart3, ChevronRight, Plug as PlugIcon, Wallet as WalletIcon, Wrench } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -8,37 +8,44 @@ import {
 } from '../../shared/domain.ts';
 import { api, queryClient, refresh, send, setUser, useBooking, useConfig, useUser, useNotifications, useTickets, useVehicles, useWallet } from '../api.ts';
 import { ago, day, duration, kwh, money, phone, plug, time } from '../format.ts';
-import { Plug } from '../icons.tsx';
+import type { GlyphName } from '../glyphs.ts';
+import { Glyph, Plug } from '../icons.tsx';
 import { payOrder } from '../payment.tsx';
 import { Alert, Button, Chips, Empty, Field, FormError, Loaded, Page, Pill, Sheet, Tabs, fieldError, toast, useAction } from '../ui.tsx';
 
-const Row = ({ to, icon: I, title, note }: { to: string; icon: typeof Car; title: string; note?: ReactNode }) => (
-  <li><Link className="item" to={to}><I aria-hidden="true" /><span className="title grow">{title}</span>{note && <span className="small muted">{note}</span>}<ChevronRight size={20} aria-hidden="true" /></Link></li>
-);
+const Row = ({ to, icon, title, note }: { to: string; icon: GlyphName | typeof Wrench; title: string; note?: ReactNode }) => {
+  const I = icon;
+  return <li><Link className="item" to={to}>{typeof I === 'string' ? <Glyph name={I} size={I === 'bell' ? 34 : 25} className={I === 'bell' ? 'bell' : ''} /> : <I size={25} strokeWidth={1.75} aria-hidden="true" />}<span className="title grow">{title}</span>{note && <span className="small muted">{note}</span>}<ChevronRight size={20} aria-hidden="true" /></Link></li>;
+};
+const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
 
 export function Profile() {
-  const me = useUser(), a = useAction();
+  const me = useUser(), a = useAction(), [asking, setAsking] = useState(false);
   return (
     <Page root title="Profile">
-      <div className="stack-l">
-        <div><h2>{me.name}</h2><p className="muted">{phone(me.phone)}</p></div>
+      <div className="stack">
+        <div className="who"><span className="avatar" aria-hidden="true">{initials(me.name)}</span><h2>{me.name}</h2><p className="muted">{phone(me.phone)}</p></div>
         <ul className="list">
           <Row to="/wallet" icon={WalletIcon} title="Wallet" note={money(me.walletPaise)} />
-          <Row to="/vehicles" icon={Car} title="Your vehicles" />
-          <Row to="/saved" icon={Heart} title="Saved stations" />
-          <Row to="/preferences" icon={SlidersHorizontal} title="Preferred connector" note={me.prefConnector ? plug(me.prefConnector) : 'Any'} />
-          <Row to="/notifications" icon={Bell} title="Notifications" note={me.unread ? `${me.unread} new` : undefined} />
+          <Row to="/vehicles" icon="car" title="Your vehicles" />
+          <Row to="/saved" icon="heart" title="Saved stations" />
+          <Row to="/preferences" icon={PlugIcon} title="Preferred connector" note={me.prefConnector ? plug(me.prefConnector) : 'Any'} />
+          <Row to="/notifications" icon="bell" title="Notifications" note={me.unread ? `${me.unread} new` : undefined} />
           <Row to="/reports" icon={BarChart3} title="Usage and costs" />
-          <Row to="/account" icon={Settings} title="Account settings" />
-          <Row to="/support" icon={LifeBuoy} title="Support" />
-          <Row to="/help" icon={CircleHelp} title="Help and FAQs" />
-          <Row to="/terms" icon={FileText} title="Terms" />
-          <Row to="/privacy" icon={ShieldCheck} title="Privacy" />
-          {me.role === 'admin' && <Row to="/admin" icon={Wrench} title="Operator console" />}
+          <Row to="/account" icon="setting" title="Account settings" />
         </ul>
-        <FormError error={a.error} />
-        <Button kind="quiet" busy={a.busy} onClick={() => void a.run(async () => { await send('/auth/logout'); setUser(null); })}><LogOut size={20} aria-hidden="true" />Log out</Button>
+        {me.role === 'admin' && <ul className="list"><Row to="/admin" icon={Wrench} title="Operator console" /></ul>}
+        <ul className="list">
+          <Row to="/support" icon="call" title="Support" />
+          <Row to="/help" icon="help" title="Help and FAQs" />
+          <Row to="/terms" icon="doc" title="Terms" />
+          <Row to="/privacy" icon="privacy" title="Privacy" />
+        </ul>
+        <Button kind="danger" onClick={() => setAsking(true)}>Log out</Button>
       </div>
+      {asking && <Sheet title="Log out of Zapstation?" onClose={() => setAsking(false)} locked={a.busy}><div className="stack"><p>Your bookings stay as they are.</p><FormError error={a.error} />
+        <Button kind="red" block busy={a.busy} onClick={() => void a.run(async () => { await send('/auth/logout'); setUser(null); })}>Log out</Button>
+        <Button kind="quiet" block disabled={a.busy} onClick={() => setAsking(false)}>Stay logged in</Button></div></Sheet>}
     </Page>
   );
 }
@@ -59,27 +66,27 @@ export function Account() {
   const [f, set] = useState({ name: me.name, email: me.email ?? '' }), [pw, setPw] = useState({ current: '', password: '' }), [del, setDel] = useState<string | null>(null);
   return (
     <Page title="Account settings" back="/profile"><div className="stack-l">
-      <form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => { queryClient.setQueryData(['me'], await send<User>('/me', f, 'PATCH')); toast('Changes saved'); }); }}>
+      <form className="stack card" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => { queryClient.setQueryData(['me'], await send<User>('/me', f, 'PATCH')); toast('Changes saved'); }); }}>
         <h2>Your details</h2>
         <Field label="Your name" autoComplete="name" value={f.name} onChange={(e) => set({ ...f, name: e.target.value })} error={fieldError(a.error, 'name')} />
         <Field label="Email (optional)" type="email" autoComplete="email" value={f.email} onChange={(e) => set({ ...f, email: e.target.value })} error={fieldError(a.error, 'email')} />
         <p className="small muted">Your number is {phone(me.phone)}. Contact support to change it.</p>
         <FormError error={a.error} fields={['name', 'email']} /><Button type="submit" busy={a.busy} disabled={f.name === me.name && f.email === (me.email ?? '')}>Save changes</Button>
       </form>
-      <form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void p.run(async () => { await send('/me/password', pw); setPw({ current: '', password: '' }); toast('Password changed. Other devices are logged out.'); }); }}>
+      <form className="stack card" noValidate onSubmit={(e) => { e.preventDefault(); void p.run(async () => { await send('/me/password', pw); setPw({ current: '', password: '' }); toast('Password changed. Other devices are logged out.'); }); }}>
         <h2>Change password</h2>
         <input type="text" name="username" autoComplete="username" value={me.phone} readOnly hidden />
         <Field label="Current password" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} error={fieldError(p.error, 'current')} />
         <Field label="New password" type="password" autoComplete="new-password" hint="At least 8 characters" value={pw.password} onChange={(e) => setPw({ ...pw, password: e.target.value })} error={fieldError(p.error, 'password')} />
         <FormError error={p.error} fields={['current', 'password']} /><Button type="submit" kind="quiet" busy={p.busy} disabled={!pw.current || !pw.password}>Change password</Button>
       </form>
-      <section className="stack"><h2>Delete account</h2><p>We erase your name, number, email and vehicles. Payment records are kept because the law requires it.</p>
+      <section className="stack card"><h2>Delete account</h2><p>We erase your name, number, email and vehicles. Payment records are kept because the law requires it.</p>
         <Button kind="danger" onClick={() => setDel('')}>Delete account</Button></section>
       {del !== null && <Sheet title="Delete your account?" onClose={() => setDel(null)} locked={d.busy}><form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void d.run(async () => {
         await send('/me', { password: del }, 'DELETE'); setUser(null); toast('Account deleted'); }); }}>
         <p>This can't be undone.</p>
         <Field label="Your password" type="password" autoComplete="current-password" value={del} onChange={(e) => setDel(e.target.value)} error={fieldError(d.error, 'password')} />
-        <FormError error={d.error} fields={['password']} /><Button type="submit" kind="danger" block busy={d.busy} disabled={!del}>Delete account</Button><Button kind="quiet" block disabled={d.busy} onClick={() => setDel(null)}>Keep my account</Button></form></Sheet>}
+        <FormError error={d.error} fields={['password']} /><Button type="submit" kind="red" block busy={d.busy} disabled={!del}>Delete account</Button><Button kind="quiet" block disabled={d.busy} onClick={() => setDel(null)}>Keep my account</Button></form></Sheet>}
     </div></Page>
   );
 }
@@ -105,19 +112,19 @@ export function Wallet() {
   );
 }
 
-const CAT = [{ id: 'all', label: 'All' }, { id: 'charging', label: 'Charging' }, { id: 'booking', label: 'Booking' }, { id: 'payment', label: 'Payment' }] as const;
-const CAT_ICON = { charging: Zap, booking: CalendarDays, payment: CreditCard };
+const CAT = [{ id: 'all', label: 'All' }, { id: 'charging', label: 'Charging' }, { id: 'booking', label: 'Bookings' }, { id: 'payment', label: 'Payment' }] as const;
+const CAT_ICON: Record<Notification['category'], GlyphName> = { charging: 'charge', booking: 'calendar', payment: 'rupee' };
 export function Notifications() {
   const q = useNotifications(), nav = useNavigate(), [tab, setTab] = useState<(typeof CAT)[number]['id']>('all');
   const read = (n?: Notification) => { void send('/notifications/read', n ? { id: n.id } : {}).then(() => refresh('notifications', 'me')).catch(() => {}); };
   const unread = q.data?.some((n) => !n.read);
   return (
-    <Page title="Notifications" back="/" action={unread ? <button className="link" onClick={() => read()}>Mark all read</button> : undefined}>
+    <Page title="Notifications" back="/" action={unread ? <button className="link small" onClick={() => read()} aria-label="Mark read, all notifications">Mark read</button> : undefined}>
       <Tabs label="Type" tabs={[...CAT]} value={tab} onChange={setTab} />
-      <Loaded q={q}>{(all) => { const l = all.filter((n) => tab === 'all' || n.category === tab); return l.length ? <ul className="list">{l.map((n) => { const I = CAT_ICON[n.category]; return (
-        <li key={n.id}><button className="item" onClick={() => { if (!n.read) read(n); if (n.link) nav(n.link); }}><I aria-hidden="true" color={n.read ? 'var(--muted)' : 'var(--deep)'} />
-          <span className="grow"><span className={n.read ? 'title' : 'title strong'}>{n.title}</span>{!n.read && <span className="sr"> (new)</span>}<br /><span className="small">{n.body}</span><br /><span className="small muted">{ago(n.createdAt)}</span></span>{!n.read && <Pill tone="live">New</Pill>}</button></li>); })}</ul>
-        : <Empty title="No notifications"><p>Booking updates, charging alerts and payments show up here.</p></Empty>; }}</Loaded>
+      <Loaded q={q}>{(all) => { const l = all.filter((n) => tab === 'all' || n.category === tab), days = [...new Set(l.map((n) => day(n.createdAt)))]; return l.length ? <div className="stack-l" style={{ paddingTop: 22 }}>{days.map((d) => <section key={d}><h2 className="sub-h">{d}</h2>
+        <ul className="cards">{l.filter((n) => day(n.createdAt) === d).map((n) => <li key={n.id} className="card" style={{ paddingBlock: 4 }}><button className="item" onClick={() => { if (!n.read) read(n); if (n.link) nav(n.link); }}><span className={`round${n.read ? '' : ' b'}`}><Glyph name={CAT_ICON[n.category]} size={24} /></span>
+          <span className="grow"><span className="between"><span className={n.read ? 'title' : 'title strong'}>{n.title}</span>{!n.read && <Pill tone="live-tone">New</Pill>}</span><span className="small" style={{ display: 'block' }}>{n.body}</span><span className="small muted">{ago(n.createdAt)}</span></span></button></li>)}</ul></section>)}</div>
+        : <Empty icon="bell" title="No notifications"><p>Booking updates, charging alerts and payments show up here.</p></Empty>; }}</Loaded>
     </Page>
   );
 }
@@ -129,7 +136,7 @@ export function Support() {
   return (
     <Page title="Support" back="/profile"><div className="stack-l">
       {cfg && (cfg.supportPhone || cfg.supportEmail) && <p>{cfg.supportPhone && <>If you're at a charger and stuck, call <a href={`tel:${cfg.supportPhone}`}>{cfg.supportPhone}</a>. </>}{cfg.supportEmail && <>{cfg.supportPhone ? 'You can also email' : 'Send us a message below or email'} <a href={`mailto:${cfg.supportEmail}`}>{cfg.supportEmail}</a>.</>}</p>}
-      <form className="stack" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => { await send('/tickets', { subject, message, bookingId: b.data?.id ?? null }); refresh('tickets'); setSubject(''); setMessage(''); setP({}, { replace: true }); toast("Sent. We'll reply here."); }); }}>
+      <form className="stack card" noValidate onSubmit={(e) => { e.preventDefault(); void a.run(async () => { await send('/tickets', { subject, message, bookingId: b.data?.id ?? null }); refresh('tickets'); setSubject(''); setMessage(''); setP({}, { replace: true }); toast("Sent. We'll reply here."); }); }}>
         <h2>Send us a message</h2>
         {b.data && <p className="small">About booking {b.data.ref} at {b.data.station.name}. <button type="button" className="link" onClick={() => setP({}, { replace: true })}>Not about this booking</button></p>}
         <div className="field"><label htmlFor="subj">What's it about?</label><select id="subj" className="input" value={subject} onChange={(e) => setSubject(e.target.value)} aria-invalid={fieldError(a.error, 'subject') ? true : undefined}><option value="" disabled>Choose one</option>{SUBJECTS.map((s) => <option key={s}>{s}</option>)}</select>{fieldError(a.error, 'subject') && <p className="error-text">{fieldError(a.error, 'subject')}</p>}</div>
@@ -146,7 +153,7 @@ export function Support() {
 }
 
 const FAQ: [string, string][] = [
-  ['Why do I pay before charging?', "You pay the most your slot can cost. When charging ends we work out the energy you used, and the rest goes to your ZapStation wallet straight away."],
+  ['Why do I pay before charging?', "You pay the most your slot can cost. When charging ends we work out the energy you used, and the rest goes to your Zapstation wallet straight away."],
   ['What if I arrive late?', `We hold your slot for ${GRACE_MINUTES} minutes after it starts. After that it's released, we keep up to ${money(LATE_FEE_PAISE)} and return the rest to your wallet.`],
   ['Can I plug in early?', `Yes, up to ${EARLY_MINUTES} minutes early if nobody is using the port.`],
   ['How do I cancel or move a booking?', `Open it in Bookings. Both are free until ${FREE_CANCEL_MINUTES} minutes before the start. After that you can cancel, but we keep up to ${money(LATE_FEE_PAISE)}.`],
@@ -155,10 +162,10 @@ const FAQ: [string, string][] = [
   ['How long is an unpaid slot held?', `${HOLD_MINUTES} minutes. Then it's released for someone else.`],
   ['When does charging stop?', 'When the battery is full, your slot ends, the amount you paid is used up, or you tap Stop charging.'],
 ];
-export const Help = () => <Page title="Help and FAQs" back="/profile"><div className="stack"><div>{FAQ.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div><p>Still stuck? <Link className="link" to="/support">Contact support</Link></p></div></Page>;
+export const Help = () => <Page title="Help and FAQs" back="/profile"><div className="stack"><div className="card" style={{ paddingBlock: 4 }}>{FAQ.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div><p>Still stuck? <Link className="link" to="/support">Contact support</Link></p></div></Page>;
 
-const Draft = () => <Alert tone="warn">Draft. A lawyer needs to review this before ZapStation takes real payments.</Alert>;
-const Prose = ({ parts }: { parts: [string, string][] }) => <div className="prose">{parts.map(([h, t]) => <section key={h}><h2>{h}</h2><p>{t}</p></section>)}</div>;
+const Draft = () => <Alert tone="warn">Draft. A lawyer needs to review this before Zapstation takes real payments.</Alert>;
+const Prose = ({ parts }: { parts: [string, string][] }) => <div className="prose card">{parts.map(([h, t]) => <section key={h}><h2>{h}</h2><p>{t}</p></section>)}</div>;
 export const Terms = () => <Page title="Terms" back="/"><div className="stack-l"><Draft /><Prose parts={[
   ['Booking a slot', `A booking reserves one port for the time shown. Unpaid slots are held for ${HOLD_MINUTES} minutes.`],
   ['Paying', 'You pay the most the slot can cost before you charge. You are charged for the energy the charger measures, at the price shown when you booked, including GST. The rest is returned to your wallet.'],
@@ -170,7 +177,7 @@ export const Terms = () => <Page title="Terms" back="/"><div className="stack-l"
 export const Privacy = () => <Page title="Privacy" back="/"><div className="stack-l"><Draft /><Prose parts={[
   ['What we keep', 'Your name, mobile number, email if you give it, vehicles, bookings, charging sessions, payments and messages to support.'],
   ['Location', "If you allow it, your location is sent rounded to about 100 metres to sort stations by distance. We don't store it."],
-  ['Who sees it', 'The payment company handles your payment, and the SMS company delivers your codes. The people running ZapStation can see your name, number and bookings to help you. The map is loaded from a map provider, which sees the area you look at.'],
+  ['Who sees it', 'The payment company handles your payment, and the SMS company delivers your codes. The people running Zapstation can see your name, number and bookings to help you. The map is loaded from a map provider, which sees the area you look at.'],
   ['Cookies', 'One cookie keeps you logged in. There are no advertising or tracking cookies.'],
   ['Deleting your data', 'Delete your account in Account settings. Your details are erased. Payment records are kept for as long as the law requires.'],
 ]} /></div></Page>;
@@ -187,7 +194,7 @@ export function Reports() {
     <Page title="Usage and costs" back="/profile" wide><div className="stack-l">
       <div className="stack"><Chips label="Period" value={[span]} onChange={([v]) => setSpan(v)} options={[{ id: 'month', label: 'This month' }, { id: 'last', label: 'Last month' }, { id: '90', label: '90 days' }, { id: 'all', label: 'All time' }]} />
         {(vs.data?.length ?? 0) > 1 && <div className="field" style={{ maxWidth: 360 }}><label htmlFor="rv">Vehicle</label><select id="rv" className="input" value={car} onChange={(e) => setCar(e.target.value)}><option value="">All vehicles</option>{vs.data!.map((v) => <option key={v.id} value={v.id}>{v.name}, {v.regNo}</option>)}</select></div>}</div>
-      <Loaded q={q}>{(rows) => { if (!rows.length) return <Empty title="No charging in this period"><p>Finished sessions show up here with their energy and cost.</p></Empty>;
+      <Loaded q={q}>{(rows) => { if (!rows.length) return <Empty icon="charge" title="No charging in this period"><p>Finished sessions show up here with their energy and cost.</p></Empty>;
         const sum = (r: ReportRow[], k: 'energyWh' | 'costPaise' | 'seconds') => r.reduce((n, x) => n + x[k], 0);
         const by = [...new Set(rows.map((r) => r.vehicleId))].map((v) => rows.filter((r) => r.vehicleId === v)).sort((a, b) => sum(b, 'costPaise') - sum(a, 'costPaise'));
         return <>

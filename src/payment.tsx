@@ -45,8 +45,8 @@ export async function payOrder(order: PaymentOrder, what: string): Promise<PayRe
     const key = queryClient.getQueryData<PublicConfig>(['config'])?.razorpayKeyId;
     const paid = await new Promise<any>((ok) => {
       new Razorpay({
-        key, order_id: order.orderId, amount: order.amountPaise, currency: 'INR', name: 'ZapStation', description: what,
-        prefill: { name: me?.name, contact: me ? `+91${me.phone}` : undefined, email: me?.email ?? undefined }, theme: { color: '#0B2A4A' },
+        key, order_id: order.orderId, amount: order.amountPaise, currency: 'INR', name: 'Zapstation', description: what,
+        prefill: { name: me?.name, contact: me ? `+91${me.phone}` : undefined, email: me?.email ?? undefined }, theme: { color: '#007BFF' },
         handler: ok, modal: { ondismiss: () => ok(null) },
       }).open();
     });

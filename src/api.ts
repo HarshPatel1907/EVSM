@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import { QueryClient, useQuery } from '@tanstack/react-query';
 import type { Block, Booking, Notification, PaymentOrder, PublicConfig, StationDetail, StationSummary, Ticket, User, Vehicle, WalletTx } from '../shared/domain.ts';
+import { recents } from './recents.ts';
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public data: any = {}) { super(message); }
@@ -10,10 +11,11 @@ const OFFLINE = 'No connection. Check your internet and try again.';
 
 export async function api<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
   let res: Response;
+  const file = body instanceof Blob;
   try {
     res = await fetch(`/api${path}`, {
-      method, credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(70_000),
+      method, credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': file ? body.type : 'application/json' },
+      body: body === undefined ? undefined : file ? body : JSON.stringify(body), signal: AbortSignal.timeout(70_000),
     });
   } catch { throw new ApiError(0, 'OFFLINE', OFFLINE); }
   const data = await res.json().catch(() => null);
@@ -47,6 +49,7 @@ export const signedOut = { byChoice: false };
 /** Switches account, or signs out with null, leaving nothing of the last driver behind. */
 export function setUser(u: User | null) {
   signedOut.byChoice = u === null;
+  if (!u) recents.clear();
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' && q.queryKey[0] !== 'config' });
   queryClient.setQueryData(['me'], u);
 }

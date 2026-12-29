@@ -53,7 +53,7 @@ export function portOnline(ctx: Ctx, p: PortRow): boolean {
 export function view(ctx: Ctx, b: BookingRow): Booking {
   const now = ctx.now();
   const j = ctx.db.prepare(`
-    SELECT p.label, p.code, p.connector, p.power_kw, s.id AS sid, s.name AS sname, s.landmark, s.address, s.lat, s.lng, s.phone,
+    SELECT p.label, p.code, p.connector, p.power_kw, s.id AS sid, s.name AS sname, s.landmark, s.address, s.lat, s.lng, s.phone, s.photo,
            v.id AS vid, v.name AS vname, v.reg_no, v.battery_kwh, r.rating, r.comment
     FROM ports p JOIN stations s ON s.id = p.station_id JOIN vehicles v ON v.id = ?
     LEFT JOIN reviews r ON r.booking_id = ? WHERE p.id = ?`).get(b.vehicle_id, b.id, b.port_id) as any;
@@ -64,7 +64,7 @@ export function view(ctx: Ctx, b: BookingRow): Booking {
     id: b.id, ref: b.ref, status: b.status, startAt: b.start_at, endAt: b.end_at, arriveBy: b.arrive_by,
     tariffPaise: b.tariff_paise, amountPaise: b.amount_paise, feePaise: b.fee_paise, refundPaise: b.refund_paise,
     holdExpiresAt: b.hold_expires_at, paymentMethod: b.payment_method, fault: !!b.fault, createdAt: b.created_at,
-    station: { id: j.sid, name: j.sname, landmark: j.landmark, address: j.address, lat: j.lat, lng: j.lng, phone: j.phone },
+    station: { id: j.sid, name: j.sname, landmark: j.landmark, address: j.address, lat: j.lat, lng: j.lng, phone: j.phone, photo: j.photo },
     port: { id: b.port_id, label: j.label, connector: j.connector, powerKw: j.power_kw, demoCode: ctx.config.demo ? `ZS-${j.code}` : undefined },
     vehicle: { id: j.vid, name: j.vname, regNo: j.reg_no, batteryKwh: j.battery_kwh },
     session: s && s.status !== 'starting' ? {
@@ -137,7 +137,7 @@ const slotTaken = (ctx: Ctx, port: PortRow, startAt: number, minutes: number) =>
 
 /* ---------- create, pay, change ---------- */
 
-export function create(ctx: Ctx, userId: number, input: { portId: number; vehicleId: number; startAt: number; minutes: number }): BookingRow {
+export function create(ctx: Ctx, userId: number, input: { portId: number; vehicleId: number; startAt: number; minutes: number; remind?: boolean }): BookingRow {
   const { portId, vehicleId, startAt, minutes } = input;
   return ctx.db.transaction(() => {
     const port = getPort(ctx, portId);
@@ -162,9 +162,9 @@ export function create(ctx: Ctx, userId: number, input: { portId: number; vehicl
     const amount = estimatePaise(port.connector, port.power_kw, port.tariff_paise,
       { acKw: v.ac_kw, dcKw: v.dc_kw, batteryKwh: v.battery_kwh }, startAt, endAt, now);
     const id = Number(ctx.db.prepare(`INSERT INTO bookings
-      (ref, user_id, vehicle_id, port_id, start_at, end_at, status, tariff_paise, amount_paise, hold_expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'pending_payment', ?, ?, ?, ?)`)
-      .run(`ZS${shortCode(6)}`, userId, v.id, port.id, startAt, endAt, port.tariff_paise, amount, now + HOLD_MINUTES * MIN, now).lastInsertRowid);
+      (ref, user_id, vehicle_id, port_id, start_at, end_at, status, tariff_paise, amount_paise, hold_expires_at, created_at, remind)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending_payment', ?, ?, ?, ?, ?)`)
+      .run(`ZS${shortCode(6)}`, userId, v.id, port.id, startAt, endAt, port.tariff_paise, amount, now + HOLD_MINUTES * MIN, now, input.remind === false ? 0 : 1).lastInsertRowid);
     if (!takeSlots(ctx, id, port.id, startAt, endAt)) throw slotTaken(ctx, port, startAt, minutes);
     return getRow(ctx, id);
   })();
@@ -306,7 +306,7 @@ export function checkCode(ctx: Ctx, userId: number, id: number, raw: string): Bo
   if (b.status === 'charging') throw new ApiError(409, 'ALREADY_CHARGING', 'This booking is already charging.');
   if (b.status !== 'confirmed') throw new ApiError(409, 'NOT_CONFIRMED', 'This booking is not active.');
   const scanned = ctx.db.prepare('SELECT * FROM ports WHERE code = ?').get(parseCode(raw)) as PortRow | undefined;
-  if (!scanned) throw new ApiError(404, 'CODE_UNKNOWN', "That isn't a ZapStation code. Check the sticker on the charger.");
+  if (!scanned) throw new ApiError(404, 'CODE_UNKNOWN', "That isn't a Zapstation code. Check the sticker on the charger.");
   const mine = getPort(ctx, b.port_id)!;
   if (scanned.id !== mine.id) {
     const other = ctx.db.prepare(`SELECT id FROM bookings WHERE user_id = ? AND port_id = ? AND status = 'confirmed' AND start_at <= ? AND end_at > ?`)
@@ -474,7 +474,7 @@ export function tick(ctx: Ctx): void {
       notify(ctx, b.user_id, 'booking', 'Slot released',
         `You hadn't plugged in by ${istTime(b.arrive_by!)}. ${rupees(fee)} was kept${refund ? ` and ${rupees(refund)} is back in your wallet` : ''}.`, link(b));
     }
-    for (const b of db.prepare("SELECT * FROM bookings WHERE status = 'confirmed' AND reminded = 0 AND start_at <= ?").all(now + REMINDER_MINUTES * MIN) as BookingRow[]) {
+    for (const b of db.prepare("SELECT * FROM bookings WHERE status = 'confirmed' AND remind = 1 AND reminded = 0 AND start_at <= ?").all(now + REMINDER_MINUTES * MIN) as BookingRow[]) {
       db.prepare('UPDATE bookings SET reminded = 1 WHERE id = ?').run(b.id);
       const v = view(ctx, b);
       notify(ctx, b.user_id, 'booking', `Charging at ${istTime(b.start_at)}`, `${v.station.name}, ${v.port.label}. Scan the QR code on the charger when you arrive.`, link(b));

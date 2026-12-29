@@ -22,7 +22,7 @@ export const kwh = (wh: number) => `${(wh / 1000).toFixed(2)} kWh`;
 export const kw = (n: number) => `${Number(n.toFixed(1))} kW`;
 export function duration(sec: number): string {
   const m = Math.floor(sec / 60), h = Math.floor(m / 60);
-  return h ? `${h} h ${m % 60} min` : m ? `${m} min` : `${Math.floor(sec)} sec`;
+  return h ? `${h} h${m % 60 ? ` ${m % 60} min` : ''}` : m ? `${m} min` : `${Math.floor(sec)} sec`;
 }
 export const clock = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 export const km = (n: number) => (n < 1 ? `${Math.round(n * 1000)} m` : `${n.toFixed(1)} km`);
@@ -45,7 +45,7 @@ export function statusPill(b: Pick<Booking, 'status' | 'fault'>): { text: string
   switch (b.status) {
     case 'pending_payment': return { text: 'Unpaid', tone: 'warn' };
     case 'confirmed': return b.fault ? { text: 'Needs attention', tone: 'bad' } : { text: 'Confirmed', tone: 'good' };
-    case 'charging': return { text: 'Charging', tone: 'live' };
+    case 'charging': return { text: 'Charging', tone: 'live-tone' };
     case 'completed': return { text: 'Completed', tone: '' };
     case 'cancelled': return { text: 'Cancelled', tone: '' };
     case 'expired': return { text: 'Not paid in time', tone: '' };
