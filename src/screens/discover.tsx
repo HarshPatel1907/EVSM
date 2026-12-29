@@ -198,7 +198,8 @@ export function Search() {
 
 export function Station() {
   const { id } = useParams(), pos = usePosition(), q = useStation(id!, pos.query), vehicles = useVehicles();
-  return <Loaded q={q} skeleton={<Page title="Station" back="/"><Skeleton /></Page>}>{(s) => <StationBody s={s} car={vehicles.data?.find((v) => v.isDefault)} />}</Loaded>;
+  // Until there is a station, its page still needs a title and a way back.
+  return q.data ? <StationBody s={q.data} car={vehicles.data?.find((v) => v.isDefault)} /> : <Page title="Station" back="/"><Loaded q={q}>{() => null}</Loaded></Page>;
 }
 const Stars = ({ n }: { n: number }) => <span className="stars-row"><span className="sr">Rated {n} out of 5</span>{[1, 2, 3, 4, 5].map((i) => <Glyph key={i} name="star" size={15} className={i <= n ? 'on' : ''} />)}</span>;
 function StationBody({ s, car }: { s: StationDetail; car?: Vehicle }) {

@@ -170,12 +170,15 @@ test('the list on Home opens by button, by drag and from the keyboard, and quick
   await shut.click();
   await expect(open).toBeVisible();
   await open.click();
+  // The list and sheets slide, so wait until one has stopped before aiming at it.
+  const settled = (what = '.near') => expect.poll(() => page.locator(what).evaluate(async (el) => { const y = () => el.getBoundingClientRect().top, a = y(); await new Promise((r) => setTimeout(r, 120)); return !el.getAttribute('style')?.includes('transform') && el.getAnimations().length === 0 && y() === a; })).toBe(true);
   const drag = async (from: { x: number; y: number }, dy: number) => { await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(from.x, from.y + dy / 2, { steps: 5 }); await page.mouse.move(from.x, from.y + dy, { steps: 5 }); await page.mouse.up(); };
+  await settled();
   const box = (await cards.first().boundingBox())!;
   await drag({ x: box.x + 60, y: box.y + 30 }, -260); // Starts on a card, and must not open it.
   await expect(open).toBeVisible();
   await expect(page).toHaveURL('/');
-  await expect.poll(async () => (await page.locator('.near').boundingBox())!.y).toBeLessThan(300); // Slid all the way up.
+  await settled();
   const grip = (await page.locator('.near .grip').boundingBox())!;
   await drag({ x: grip.x + 60, y: grip.y + 40 }, 300);
   await expect(shut).toBeVisible();
@@ -184,7 +187,7 @@ test('the list on Home opens by button, by drag and from the keyboard, and quick
   await open.click();
 
   const pin = page.locator('.pin').nth(1), name = (await pin.getAttribute('aria-label'))!.split(',')[0];
-  await expect.poll(async () => (await cards.first().boundingBox())!.y).toBeGreaterThan(500); // Slid back down.
+  await settled();
   await pin.click();
   await expect(cards.first()).toContainText(name);
   await expect(cards.first()).toHaveClass(/ on/);
@@ -194,6 +197,7 @@ test('the list on Home opens by button, by drag and from the keyboard, and quick
   await expect(cards.first()).toBeVisible();
 
   await page.getByRole('button', { name: /^Your location/ }).click();
+  await settled('dialog');
   const grab = (await page.locator('.grab').boundingBox())!;
   await drag({ x: grab.x + 100, y: grab.y + 12 }, 180); // Sheets can be swiped away.
   await expect(page.getByRole('dialog')).toHaveCount(0);

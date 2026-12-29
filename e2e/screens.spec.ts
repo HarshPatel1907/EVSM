@@ -7,6 +7,7 @@ async function check(page: Page, path: string, open?: () => Promise<unknown>) {
   await page.goto(path);
   await expect(page.locator('h1').first()).toBeAttached();
   await expect(page.locator('.skel')).toHaveCount(0);
+  await expect(page.locator('h1').first()).toBeAttached(); // Still there once loading is over.
   if (open) { await open(); await expect(page.getByRole('dialog')).toBeVisible(); }
   const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   // Pins sit where the stations are, so they can overlap. The list beside the map offers the same stations.
