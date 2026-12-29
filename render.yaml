@@ -1,0 +1,28 @@
+# Render blueprint. The disk keeps the database, and Render only offers disks on paid plans.
+services:
+  - type: web
+    name: zapstation
+    runtime: node
+    region: singapore
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk: { name: data, mountPath: /var/data, sizeGB: 1 }
+    envVars:
+      - { key: NODE_VERSION, value: "22" }
+      - { key: NODE_ENV, value: production }
+      - { key: DATABASE_PATH, value: /var/data/zapstation.db }
+      # Set to false once the keys below are filled in. The app refuses to start half-configured.
+      - { key: DEMO_MODE, value: "true" }
+      - { key: APP_URL, sync: false }
+      - { key: RAZORPAY_KEY_ID, sync: false }
+      - { key: RAZORPAY_KEY_SECRET, sync: false }
+      - { key: RAZORPAY_WEBHOOK_SECRET, sync: false }
+      - { key: MSG91_AUTH_KEY, sync: false }
+      - { key: MSG91_TEMPLATE_ID, sync: false }
+      - { key: ADMIN_PHONES, sync: false }
+      - { key: COMPANY_NAME, sync: false }
+      - { key: COMPANY_GSTIN, sync: false }
+      - { key: SUPPORT_EMAIL, sync: false }
+      - { key: SUPPORT_PHONE, sync: false }

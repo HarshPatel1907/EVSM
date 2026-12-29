@@ -3,8 +3,8 @@
 
 // our network details
 
-const char* ssid = "Harsh's Galaxy A53 5G";
-const char* password = "gtpz1644";
+const char* ssid = "YOUR_WIFI_NAME";
+const char* password = "YOUR_WIFI_PASSWORD";
 const char* mqtt_server = "2001:41d0:1:925e::1";
 
 WiFiClient espClient;
