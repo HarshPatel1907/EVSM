@@ -1,90 +1,165 @@
-import Database from 'better-sqlite3';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { rootCertificates } from 'node:tls';
+import pg from 'pg';
+import { LOCK_DOWN, MIGRATIONS, TABLES } from './schema.ts';
+import { SUPABASE_CA } from './supabase-ca.ts';
 
-export type DB = Database.Database;
+/** Write `?` for each value. Inside `tx`, every call made on the same path runs in that transaction. */
+export interface DB {
+  all<T = any>(sql: string, ...values: unknown[]): Promise<T[]>;
+  get<T = any>(sql: string, ...values: unknown[]): Promise<T | undefined>;
+  /** Returns how many rows changed. */
+  run(sql: string, ...values: unknown[]): Promise<number>;
+  /** All or nothing. A `tx` inside another joins it. */
+  tx<T>(work: () => Promise<T>): Promise<T>;
+  exec(sql: string): Promise<void>;
+  close(): Promise<void>;
+}
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY, phone TEXT UNIQUE, name TEXT NOT NULL, email TEXT, password_hash TEXT,
-  role TEXT NOT NULL DEFAULT 'driver', pref_connector TEXT, created_at INTEGER NOT NULL, deleted_at INTEGER);
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS otps (
-  id INTEGER PRIMARY KEY, phone TEXT NOT NULL, purpose TEXT NOT NULL, code_hash TEXT NOT NULL, payload TEXT,
-  expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0,
-  reset_hash TEXT, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS otps_phone ON otps(phone, purpose, id);
-CREATE TABLE IF NOT EXISTS vehicles (
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, reg_no TEXT NOT NULL,
-  connectors TEXT NOT NULL, battery_kwh REAL NOT NULL, ac_kw REAL NOT NULL, dc_kw REAL NOT NULL,
-  is_default INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER);
-CREATE TABLE IF NOT EXISTS stations (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, landmark TEXT NOT NULL DEFAULT '', address TEXT NOT NULL, city TEXT NOT NULL,
-  lat REAL NOT NULL, lng REAL NOT NULL, operator TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
-  open_min INTEGER, close_min INTEGER, amenities TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, photo TEXT);
-CREATE TABLE IF NOT EXISTS station_photos (station_id INTEGER PRIMARY KEY REFERENCES stations(id), type TEXT NOT NULL, data BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS ports (
-  id INTEGER PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id), label TEXT NOT NULL, connector TEXT NOT NULL,
-  power_kw REAL NOT NULL, tariff_paise INTEGER NOT NULL, in_service INTEGER NOT NULL DEFAULT 1, code TEXT NOT NULL UNIQUE,
-  ocpp_id TEXT, ocpp_connector INTEGER NOT NULL DEFAULT 1, ocpp_key_hash TEXT, ocpp_status TEXT, ocpp_error TEXT);
-CREATE UNIQUE INDEX IF NOT EXISTS ports_ocpp ON ports(ocpp_id, ocpp_connector) WHERE ocpp_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS bookings (
-  id INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id),
-  vehicle_id INTEGER NOT NULL REFERENCES vehicles(id), port_id INTEGER NOT NULL REFERENCES ports(id),
-  start_at INTEGER NOT NULL, end_at INTEGER NOT NULL, status TEXT NOT NULL, tariff_paise INTEGER NOT NULL,
-  amount_paise INTEGER NOT NULL, fee_paise INTEGER NOT NULL DEFAULT 0, refund_paise INTEGER NOT NULL DEFAULT 0,
-  hold_expires_at INTEGER, arrive_by INTEGER, payment_method TEXT, fault INTEGER NOT NULL DEFAULT 0,
-  reminded INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, remind INTEGER NOT NULL DEFAULT 1);
-CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id, start_at);
-CREATE INDEX IF NOT EXISTS bookings_status ON bookings(status);
--- One row per booked half-hour. The primary key is what makes a double booking impossible.
-CREATE TABLE IF NOT EXISTS slots (
-  port_id INTEGER NOT NULL REFERENCES ports(id), slot_at INTEGER NOT NULL, booking_id INTEGER NOT NULL REFERENCES bookings(id),
-  PRIMARY KEY (port_id, slot_at)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS slots_booking ON slots(booking_id);
-CREATE TABLE IF NOT EXISTS sessions (
-  id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL UNIQUE REFERENCES bookings(id), port_id INTEGER NOT NULL REFERENCES ports(id),
-  status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, start_soc REAL NOT NULL, soc REAL NOT NULL,
-  battery_kwh REAL NOT NULL, max_kw REAL NOT NULL, energy_wh REAL NOT NULL DEFAULT 0, power_kw REAL NOT NULL DEFAULT 0,
-  seconds INTEGER NOT NULL DEFAULT 0, cost_paise INTEGER NOT NULL DEFAULT 0, stop_reason TEXT,
-  simulated INTEGER NOT NULL, meter_start_wh REAL, last_meter_at INTEGER);
-CREATE UNIQUE INDEX IF NOT EXISTS sessions_port ON sessions(port_id) WHERE status IN ('starting', 'charging');
-CREATE TABLE IF NOT EXISTS payments (
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), booking_id INTEGER REFERENCES bookings(id),
-  provider TEXT NOT NULL, order_id TEXT NOT NULL UNIQUE, provider_payment_id TEXT UNIQUE, amount_paise INTEGER NOT NULL,
-  status TEXT NOT NULL, outcome TEXT, created_at INTEGER NOT NULL);
--- The wallet balance is the sum of this ledger. The key stops the same event being paid twice.
-CREATE TABLE IF NOT EXISTS wallet_tx (
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), amount_paise INTEGER NOT NULL, note TEXT NOT NULL,
-  booking_id INTEGER REFERENCES bookings(id), idem_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS wallet_user ON wallet_tx(user_id);
-CREATE TABLE IF NOT EXISTS reviews (
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), station_id INTEGER NOT NULL REFERENCES stations(id),
-  booking_id INTEGER UNIQUE REFERENCES bookings(id), rating INTEGER NOT NULL, comment TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS favourites (
-  user_id INTEGER NOT NULL REFERENCES users(id), station_id INTEGER NOT NULL REFERENCES stations(id), PRIMARY KEY (user_id, station_id));
-CREATE TABLE IF NOT EXISTS notifications (
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), category TEXT NOT NULL, title TEXT NOT NULL,
-  body TEXT NOT NULL, link TEXT, read INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, id);
-CREATE TABLE IF NOT EXISTS tickets (
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), booking_id INTEGER REFERENCES bookings(id),
-  subject TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reply TEXT, created_at INTEGER NOT NULL);
-`;
+interface Result { rows: any[]; changes: number }
+type Query = (sql: string, values: unknown[]) => Promise<Result>;
+interface Driver {
+  query: Query;
+  exec(sql: string): Promise<unknown>;
+  tx<T>(work: (q: Query, exec: (sql: string) => Promise<unknown>) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
 
-/** Columns added after the first release. A database made before then gets them on the next start. */
-const ADDED = [['stations', 'photo', 'TEXT'], ['bookings', 'remind', 'INTEGER NOT NULL DEFAULT 1']] as const;
+/*
+ * Transactions take turns, across every copy of the server. Bookings and refunds all read, decide, then write, and
+ * running them one at a time means none can act on something another is changing. Plain reads never wait.
+ * ponytail: one lock for everything. Good for tens of bookings a second; lock per station and per user beyond that.
+ */
+const BEGIN = "SET LOCAL statement_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '15s'; SELECT pg_advisory_xact_lock(4177001);";
 
-export function openDb(path: string): DB {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.pragma('busy_timeout = 5000');
-  db.exec(SCHEMA);
-  for (const [table, column, type] of ADDED) {
-    if (!(db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+const numbered = new Map<string, string>();
+function toPostgres(sql: string): string {
+  let out = numbered.get(sql);
+  if (!out) { let n = 0; numbered.set(sql, out = sql.replace(/\?/g, () => `$${++n}`)); }
+  return out;
+}
+
+function wrap(d: Driver): DB {
+  const current = new AsyncLocalStorage<{ open: boolean; query: Query; exec: (sql: string) => Promise<unknown> }>();
+  // Work that outlives its transaction, such as a reply from a charger, goes back to the pool.
+  const inside = () => { const c = current.getStore(); return c?.open ? c : undefined; };
+  const query: Query = (sql, values) => (inside()?.query ?? d.query)(toPostgres(sql), values);
+  return {
+    all: async (sql, ...v) => (await query(sql, v)).rows,
+    get: async (sql, ...v) => (await query(sql, v)).rows[0],
+    run: async (sql, ...v) => (await query(sql, v)).changes,
+    exec: async (sql) => { await (inside()?.exec ?? d.exec)(sql); },
+    tx: (work) => (inside() ? work() : d.tx(async (q, exec) => {
+      const c = { open: true, query: q, exec };
+      try { return await current.run(c, work); } finally { c.open = false; }
+    })),
+    close: () => d.close(),
+  };
+}
+
+/* ---------- Supabase, or any other Postgres ---------- */
+
+export function poolConfig(raw: string, extraCa = process.env.DATABASE_CA): pg.PoolConfig {
+  if (/\[?YOUR[-_ ]PASSWORD\]?/i.test(raw)) throw new Error('DATABASE_URL still says [YOUR-PASSWORD]. Put the database password there.');
+  let url: URL;
+  // The address holds the password, so never repeat it in an error.
+  try { url = new URL(raw); } catch { throw new Error("DATABASE_URL isn't a valid address. If the password has symbols such as @ # / or %, reset it to letters and numbers."); }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname), off = url.searchParams.get('sslmode') === 'disable';
+  // Encryption is decided here. Left in the address, these would quietly override it.
+  for (const k of ['sslmode', 'sslrootcert', 'uselibpqcompat']) url.searchParams.delete(k);
+  return {
+    connectionString: url.toString(), max: 6, connectionTimeoutMillis: 10_000, query_timeout: 15_000, keepAlive: true, application_name: 'zapstation',
+    ssl: local || off ? false : { ca: [...rootCertificates, SUPABASE_CA, ...(extraCa ? [extraCa.replace(/\\n/g, '\n')] : [])] },
+  };
+}
+
+/** Whole numbers and sums come back as text by default, because they can be too long for a JS number. Ours never are. */
+const NUMBERS = [20, 1700];
+
+function postgres(url: string): Driver {
+  for (const t of NUMBERS) pg.types.setTypeParser(t, Number);
+  const pool = new pg.Pool(poolConfig(url));
+  pool.on('error', (e) => console.error('Database connection lost', e.message)); // An idle one. The pool opens another.
+  const on = (c: { query: pg.Pool['query'] }): Query => async (sql, values) => { const r = await c.query(sql, values as any[]); return { rows: r.rows, changes: r.rowCount ?? 0 }; };
+  let last: Promise<unknown> = Promise.resolve();
+  return {
+    query: on(pool), exec: (sql) => pool.query(sql), close: () => pool.end(),
+    tx(work) {
+      const run = async () => {
+        const c = await pool.connect();
+        const ignore = () => {}; // A connection that drops is reported by the query using it.
+        let broken: Error | undefined;
+        c.on('error', ignore);
+        try {
+          await c.query(`BEGIN; ${BEGIN}`);
+          const out = await work(on(c), (sql) => c.query(sql));
+          if ((await c.query('COMMIT')).command !== 'COMMIT') throw new Error('The transaction was rolled back');
+          return out;
+        } catch (e) {
+          await c.query('ROLLBACK').catch((x: Error) => { broken = x; });
+          throw e;
+        } finally { c.off('error', ignore); c.release(broken); }
+      };
+      // Queue here first, so waiting for a turn doesn't use up connections.
+      const mine = last.then(run, run);
+      last = mine.catch(() => {});
+      return mine;
+    },
+  };
+}
+
+/* ---------- Postgres inside this process, for trying the app and for tests ---------- */
+
+async function embedded(path: string): Promise<Driver> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  if (!path.startsWith('memory:')) mkdirSync(path, { recursive: true });
+  const lite = await PGlite.create({ dataDir: path, parsers: Object.fromEntries(NUMBERS.map((t) => [t, Number])) });
+  const on = (c: Pick<typeof lite, 'query'>): Query => async (sql, values) => {
+    const r = await c.query<any>(sql, values);
+    return { rows: r.rows, changes: r.affectedRows ?? 0 };
+  };
+  return {
+    query: on(lite), exec: (sql) => lite.exec(sql), close: () => lite.close(),
+    tx: (work) => lite.transaction(async (t) => { await t.exec(BEGIN); return work(on(t), (sql) => t.exec(sql)); }) as Promise<any>,
+  };
+}
+
+/* ---------- opening ---------- */
+
+export async function migrate(db: DB): Promise<void> {
+  await db.tx(async () => {
+    const has = async (t: string) => !!(await db.get('SELECT to_regclass(?) AS t', `public.${t}`))!.t;
+    if (!(await has('zapstation_migrations'))) {
+      for (const t of TABLES) if (await has(t)) throw new Error(`This database already has a "${t}" table that Zapstation didn't make. Use a separate Supabase project.`);
+      await db.exec('CREATE TABLE zapstation_migrations (version INTEGER PRIMARY KEY)');
+    }
+    const { v } = (await db.get<{ v: number }>('SELECT COALESCE(MAX(version), 0) AS v FROM zapstation_migrations'))!;
+    if (v > MIGRATIONS.length) throw new Error('This database was updated by a newer version of Zapstation. Deploy that version or later.');
+    if (v === MIGRATIONS.length) return;
+    for (let i = v; i < MIGRATIONS.length; i++) {
+      await db.exec(MIGRATIONS[i]);
+      await db.run('INSERT INTO zapstation_migrations VALUES (?)', i + 1);
+    }
+    await db.exec(LOCK_DOWN([...TABLES, 'zapstation_migrations']));
+  });
+}
+
+/** What to do about the ways a first connection to Supabase usually fails. */
+export function explain(e: any, url = ''): string {
+  const text = `${e?.code ?? ''} ${e?.message ?? e}`;
+  if (/CERT|certificate/i.test(text)) return "The database's certificate isn't one we trust. Put the certificate from the Supabase database settings in DATABASE_CA.";
+  if (/28P01|password authentication/i.test(text)) return 'The database refused the password in DATABASE_URL. Reset it in the Supabase database settings.';
+  if (/Tenant or user not found/i.test(text)) return "Supabase doesn't know that user. With the pooler, the user is postgres.<project ref> and the region must match the project.";
+  if (/@db\.[^/]*\.supabase\.co/.test(url) && /ENETUNREACH|EHOSTUNREACH|ENOTFOUND|timeout/i.test(text)) {
+    return 'The direct Supabase address needs IPv6, which this host doesn\'t have. Copy the "Session pooler" address instead.';
   }
+  return `Can't open the database: ${e?.message || e?.code || e}`;
+}
+
+/** A postgres:// address, a folder, or memory:// */
+export async function openDb(target: string): Promise<DB> {
+  const db = wrap(/^postgres(ql)?:/.test(target) ? postgres(target) : await embedded(target));
+  try { await migrate(db); } catch (e) { await db.close().catch(() => {}); throw e; }
   return db;
 }

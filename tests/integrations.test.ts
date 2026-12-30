@@ -1,8 +1,3 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import Database from 'better-sqlite3';
-import { openDb } from '../server/db.ts';
 import { createHmac } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createApp } from '../server/app.ts';
-import { MIN, NEXON, T0, book, hold, portId, setup, signUp, wallet, type Driver, type World } from './helpers.ts';
+import { MIN, NEXON, T0, book, hold, is, portId, setup, signUp, wallet, type Driver, type World } from './helpers.ts';
 
 /** A minimal OCPP 1.6 charger. */
 class FakeCharger {
@@ -49,7 +44,7 @@ describe('real chargers over OCPP', () => {
     return new FakeCharger(ws);
   };
   beforeEach(async () => {
-    w = setup({ adminPhones: ['9000000000'] });
+    w = await setup({ adminPhones: ['9000000000'] });
     server = createServer(createApp(w.ctx));
     w.ctx.chargers.attach(server, w.ctx);
     await new Promise<void>((r) => { server.listen(0, '127.0.0.1', r); });
@@ -157,13 +152,13 @@ describe('live mode with Razorpay and MSG91', () => {
       if (u.pathname.endsWith('/capture')) { payment.status = 'captured'; return json({ ...payment }); }
       return json({ ...payment });
     }) as unknown as typeof fetch;
-    w = setup({
+    w = await setup({
       demo: false, razorpay: { keyId: 'k', keySecret: KEY, webhookSecret: HOOK, api: 'https://rz.test' },
       msg91: { authKey: 'a', templateId: 't', api: 'https://sms.test' },
     }, stub);
     // Live mode has no sample stations and no simulated chargers, so add one directly.
-    w.ctx.db.prepare("INSERT INTO stations (id, name, address, city, lat, lng, operator, created_at) VALUES (1, 'S', 'A', 'C', 23, 72, 'O', 0)").run();
-    w.ctx.db.prepare("INSERT INTO ports (station_id, label, connector, power_kw, tariff_paise, code) VALUES (1, 'Port 1', 'CCS2', 60, 2000, 'LIVE22')").run();
+    await w.ctx.db.run("INSERT INTO stations (name, address, city, lat, lng, operator, created_at) VALUES ('S', 'A', 'C', 23, 72, 'O', 0)");
+    await w.ctx.db.run("INSERT INTO ports (station_id, label, connector, power_kw, tariff_paise, code) VALUES (1, 'Port 1', 'CCS2', 60, 2000, 'LIVE22')");
     const agent = request.agent(w.app);
     const r = await agent.post('/api/auth/signup').send({ phone: '9876543210', name: 'Harsh', password: 'charging1' }).expect(200);
     expect(r.body).toEqual({}); // The code only ever goes to the phone.
@@ -172,7 +167,7 @@ describe('live mode with Razorpay and MSG91', () => {
   });
   const sign = (order: string, pay: string) => createHmac('sha256', KEY).update(`${order}|${pay}`).digest('hex');
   const begin = async () => {
-    const b = (await hold(w, d, 60, 30, 'LIVE22').expect(201)).body;
+    const b = (await hold(w, d, 60, 30, 'LIVE22').then(is(201))).body;
     const { order } = (await d.agent.post(`/api/bookings/${b.id}/pay`).send({ method: 'gateway' }).expect(200)).body;
     payment = { ...payment, order_id: order.orderId, amount: order.amountPaise };
     return { b, order };
@@ -220,7 +215,7 @@ describe('live mode with Razorpay and MSG91', () => {
 describe('operator console', () => {
   let w: World, admin: Driver, d: Driver;
   beforeEach(async () => {
-    w = setup({ adminPhones: ['9000000000'] });
+    w = await setup({ adminPhones: ['9000000000'] });
     admin = await signUp(w, '9000000000', { vehicle: null });
     d = await signUp(w, '9876543210', { money: 500_000 });
   });
@@ -254,11 +249,12 @@ describe('operator console', () => {
   });
   it('tells booked drivers when a port is taken out of service, and lets them move or leave free', async () => {
     const b = await book(w, d, 20 * 60 / 20 * 1, 60);
-    const p = (await admin.agent.get('/api/admin/stations')).body.flatMap((s: any) => s.ports).find((x: any) => x.id === portId(w, 'DEMQ11'));
+    const pid = await portId(w, 'DEMQ11');
+    const p = (await admin.agent.get('/api/admin/stations')).body.flatMap((s: any) => s.ports).find((x: any) => x.id === pid);
     await admin.agent.put(`/api/admin/ports/${p.id}`).send({ label: p.label, connector: p.connector, powerKw: p.powerKw, tariffPaise: p.tariffPaise, inService: false }).expect(200);
     w.go(45); // Inside the late window, but the fault makes it free.
     expect((await d.agent.get('/api/notifications')).body.some((n: any) => n.title === 'Your port is out of service')).toBe(true);
-    const moved = (await d.agent.post(`/api/bookings/${b.id}/reschedule`).send({ startAt: T0 + 60 * MIN, portId: portId(w, 'DEMQ12') }).expect(200)).body;
+    const moved = (await d.agent.post(`/api/bookings/${b.id}/reschedule`).send({ startAt: T0 + 60 * MIN, portId: await portId(w, 'DEMQ12') }).expect(200)).body;
     expect(moved).toMatchObject({ fault: false, port: { label: 'Port 2' } });
   });
   it('answers a support request', async () => {
@@ -267,21 +263,5 @@ describe('operator console', () => {
     const t = (await admin.agent.get('/api/admin/tickets')).body[0];
     await admin.agent.post(`/api/admin/tickets/${t.id}/reply`).send({ reply: 'It is in your wallet.' }).expect(200);
     expect((await d.agent.get('/api/tickets')).body[0]).toMatchObject({ status: 'resolved', reply: 'It is in your wallet.' });
-  });
-});
-
-describe('an older database', () => {
-  it('gets the newer columns when it is opened', () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'zap-')), 'old.db');
-    const old = new Database(path);
-    old.exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO stations VALUES (1, 'Kept');
-      CREATE TABLE bookings (id INTEGER PRIMARY KEY, ref TEXT, user_id INTEGER, start_at INTEGER, status TEXT); INSERT INTO bookings (id, ref) VALUES (1, 'ZSOLD');`);
-    old.close();
-    for (let i = 0; i < 2; i++) { // The second time there is nothing left to add.
-      const db = openDb(path);
-      expect(db.prepare('SELECT name, photo FROM stations').get()).toEqual({ name: 'Kept', photo: null });
-      expect(db.prepare('SELECT ref, remind FROM bookings').get()).toEqual({ ref: 'ZSOLD', remind: 1 });
-      db.close();
-    }
   });
 });

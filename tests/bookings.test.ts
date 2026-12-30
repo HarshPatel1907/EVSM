@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { MIN, NEXON, T0, book, hold, portId, setup, signUp, wallet, type Driver, type World } from './helpers.ts';
+import { MIN, NEXON, T0, book, hold, is, portId, setup, signUp, wallet, type Driver, type World } from './helpers.ts';
 
 let w: World, a: Driver, b: Driver;
 beforeEach(async () => {
-  w = setup();
+  w = await setup();
   a = await signUp(w, '9876543210', { money: 500_000 });
   b = await signUp(w, '9876543211', { money: 500_000 });
 });
@@ -18,12 +18,12 @@ describe('booking a slot', () => {
   });
   it('gives a contested slot to exactly one driver', async () => {
     const r = await Promise.all([hold(w, a, 60), hold(w, b, 60), hold(w, b, 90), hold(w, a, 30)]);
-    expect(w.ctx.db.prepare('SELECT COUNT(*) AS n FROM slots GROUP BY port_id, slot_at HAVING n > 1').all()).toEqual([]);
+    expect(await w.ctx.db.all('SELECT 1 FROM slots GROUP BY port_id, slot_at HAVING COUNT(*) > 1')).toEqual([]);
     expect(r.some((x) => x.status === 201)).toBe(true);
   });
   it('blocks any overlap and suggests other times', async () => {
     await book(w, a, 60, 60);
-    const r = await hold(w, b, 90, 60).expect(409);
+    const r = await hold(w, b, 90, 60).then(is(409));
     expect(r.body.code).toBe('SLOT_TAKEN');
     expect(r.body.alternatives.length).toBeGreaterThan(0);
     const alt = r.body.alternatives[0];
@@ -31,20 +31,20 @@ describe('booking a slot', () => {
   });
   it('allows back-to-back bookings', async () => {
     await book(w, a, 60, 60);
-    await hold(w, b, 120, 30).expect(201);
-    await hold(w, b, 30, 30).expect(201);
+    await hold(w, b, 120, 30).then(is(201));
+    await hold(w, b, 30, 30).then(is(201));
   });
   it('a losing attempt keeps the hold the driver already had', async () => {
     await book(w, a, 60);
-    const mine = (await hold(w, b, 180).expect(201)).body;
-    await hold(w, b, 60).expect(409);
+    const mine = (await hold(w, b, 180).then(is(201))).body;
+    await hold(w, b, 60).then(is(409));
     expect((await get(b, mine.id)).status).toBe('pending_payment');
   });
   it('lets a driver hold only one unpaid slot', async () => {
-    const one = (await hold(w, a, 60).expect(201)).body;
-    await hold(w, a, 180).expect(201);
+    const one = (await hold(w, a, 60).then(is(201))).body;
+    await hold(w, a, 180).then(is(201));
     expect((await get(a, one.id)).status).toBe('expired');
-    await hold(w, b, 60).expect(201);
+    await hold(w, b, 60).then(is(201));
   });
   it.each([
     ['in the past', -30, 60, 'SLOT_PAST'], ['off the half hour', 45.5, 60, 'BAD_SLOT'],
@@ -60,21 +60,21 @@ describe('booking a slot', () => {
     expect((await hold(w, b, 0, 30, 'DEMQ12')).body.code).toBe('SLOT_PAST');
   });
   it('checks connector, opening hours, service state and vehicle clashes', async () => {
-    expect((await hold(w, a, 60, 60, 'DEMQ24').expect(409)).body.code).toBe('CONNECTOR_MISMATCH');
-    expect((await hold(w, a, 13 * 60, 60, 'DEMQ41').expect(409)).body.code).toBe('STATION_CLOSED');
-    expect((await hold(w, a, 12.5 * 60, 60, 'DEMQ41').expect(409)).body.code).toBe('STATION_CLOSED');
-    await hold(w, a, 12 * 60, 60, 'DEMQ41').expect(201);
-    expect((await hold(w, a, 60, 60, 'DEMQ62').expect(409)).body.code).toBe('PORT_OFFLINE');
+    expect((await hold(w, a, 60, 60, 'DEMQ24').then(is(409))).body.code).toBe('CONNECTOR_MISMATCH');
+    expect((await hold(w, a, 13 * 60, 60, 'DEMQ41').then(is(409))).body.code).toBe('STATION_CLOSED');
+    expect((await hold(w, a, 12.5 * 60, 60, 'DEMQ41').then(is(409))).body.code).toBe('STATION_CLOSED');
+    await hold(w, a, 12 * 60, 60, 'DEMQ41').then(is(201));
+    expect((await hold(w, a, 60, 60, 'DEMQ62').then(is(409))).body.code).toBe('PORT_OFFLINE');
     await book(w, a, 60);
-    expect((await hold(w, a, 90, 60, 'DEMQ21').expect(409)).body.code).toBe('VEHICLE_BUSY');
+    expect((await hold(w, a, 90, 60, 'DEMQ21').then(is(409))).body.code).toBe('VEHICLE_BUSY');
   });
   it('lets a fleet book two vehicles at once', async () => {
     const v2 = (await a.agent.post('/api/vehicles').send({ ...NEXON, regNo: 'GJ05CD0001' })).body.id;
     await book(w, a, 60);
-    await a.agent.post('/api/bookings').send({ portId: portId(w, 'DEMQ12'), vehicleId: v2, startAt: T0 + 60 * MIN, minutes: 60 }).expect(201);
+    await a.agent.post('/api/bookings').send({ portId: await portId(w, 'DEMQ12'), vehicleId: v2, startAt: T0 + 60 * MIN, minutes: 60 }).expect(201);
   });
   it('will not book with somebody else\'s vehicle', async () => {
-    await a.agent.post('/api/bookings').send({ portId: portId(w, 'DEMQ11'), vehicleId: b.vehicleId, startAt: T0 + 60 * MIN, minutes: 60 }).expect(404);
+    await a.agent.post('/api/bookings').send({ portId: await portId(w, 'DEMQ11'), vehicleId: b.vehicleId, startAt: T0 + 60 * MIN, minutes: 60 }).expect(404);
   });
 });
 
@@ -83,7 +83,7 @@ describe('paying', () => {
     const x = (await hold(w, a, 60)).body;
     w.go(10);
     expect((await a.agent.post(`/api/bookings/${x.id}/pay`).send({ method: 'wallet' }).expect(410)).body.code).toBe('HOLD_EXPIRED');
-    await hold(w, b, 60).expect(201);
+    await hold(w, b, 60).then(is(201));
     expect(await wallet(a)).toBe(500_000);
   });
   it('charges once however many times pay is tapped', async () => {
@@ -112,7 +112,7 @@ describe('paying', () => {
     w.go(11);
     const r = await a.agent.post(`/api/payments/${order.paymentId}/demo`).send({ success: true }).expect(200);
     expect(r.body.outcome).toBe('booking');
-    await hold(w, b, 60).expect(409);
+    await hold(w, b, 60).then(is(409));
   });
   it('a late payment goes to the wallet if the slot is gone, once', async () => {
     const x = (await hold(w, a, 60)).body;
@@ -148,7 +148,7 @@ describe('changing plans', () => {
     expect((await b.agent.post(`/api/bookings/${y.id}/cancel`).expect(200)).body.feePaise).toBe(5_000);
     await b.agent.post(`/api/bookings/${y.id}/cancel`).expect(200);
     expect(await wallet(b)).toBe(495_000);
-    await hold(w, a, 60).expect(201);
+    await hold(w, a, 60).then(is(201));
   });
   it('releases the slot when nobody arrives', async () => {
     const x = await book(w, a, 60);
@@ -157,7 +157,7 @@ describe('changing plans', () => {
     w.go(1);
     expect(await get(a, x.id)).toMatchObject({ status: 'no_show', feePaise: 5_000 });
     expect(await wallet(a)).toBe(495_000);
-    await hold(w, b, 60, 30).expect(201); // The rest of that half hour is sold again.
+    await hold(w, b, 60, 30).then(is(201)); // The rest of that half hour is sold again.
   });
   it('gives a "right now" booking time to arrive', async () => {
     w.go(15);
@@ -173,14 +173,14 @@ describe('changing plans', () => {
     const taken = await a.agent.post(`/api/bookings/${x.id}/reschedule`).send({ startAt: T0 + 180 * MIN }).expect(409);
     expect(taken.body.code).toBe('SLOT_TAKEN');
     expect((await get(a, x.id)).startAt).toBe(T0 + 60 * MIN);
-    await hold(w, b, 60).expect(409); // A failed move must not give up the original slot.
+    await hold(w, b, 60).then(is(409)); // A failed move must not give up the original slot.
     const moved = (await a.agent.post(`/api/bookings/${x.id}/reschedule`).send({ startAt: T0 + 90 * MIN }).expect(200)).body;
     expect(moved).toMatchObject({ startAt: T0 + 90 * MIN, amountPaise: x.amountPaise });
-    await hold(w, b, 60, 30).expect(201);
+    await hold(w, b, 60, 30).then(is(201));
   });
   it('will not move a booking in the last half hour or to another connector', async () => {
     const x = await book(w, a, 60);
-    await a.agent.post(`/api/bookings/${x.id}/reschedule`).send({ startAt: T0 + 120 * MIN, portId: portId(w, 'DEMQ13') }).expect(400);
+    await a.agent.post(`/api/bookings/${x.id}/reschedule`).send({ startAt: T0 + 120 * MIN, portId: await portId(w, 'DEMQ13') }).expect(400);
     w.go(31);
     expect((await a.agent.post(`/api/bookings/${x.id}/reschedule`).send({ startAt: T0 + 120 * MIN }).expect(409)).body.code).toBe('TOO_LATE');
   });
@@ -195,7 +195,7 @@ describe('changing plans', () => {
     expect(await reminders()).toBe(1);
   });
   it('sends no reminder when the driver turned it off', async () => {
-    const h = (await a.agent.post('/api/bookings').send({ portId: portId(w, 'DEMQ11'), vehicleId: a.vehicleId, startAt: T0 + 60 * MIN, minutes: 60, remind: false }).expect(201)).body;
+    const h = (await a.agent.post('/api/bookings').send({ portId: await portId(w, 'DEMQ11'), vehicleId: a.vehicleId, startAt: T0 + 60 * MIN, minutes: 60, remind: false }).expect(201)).body;
     await a.agent.post(`/api/bookings/${h.id}/pay`).send({ method: 'wallet' }).expect(200);
     w.go(35);
     expect((await a.agent.get('/api/notifications')).body.some((n: any) => n.title.startsWith('Charging at'))).toBe(false);
@@ -249,7 +249,7 @@ describe('charging', () => {
     expect(await scan('ZS-DEMQ21')).toBe('WRONG_STATION');
     await a.agent.post(`/api/bookings/${x.id}/scan`).send({ code }).expect(200);
     const v2 = (await a.agent.post('/api/vehicles').send({ ...NEXON, regNo: 'GJ05CD0001' })).body.id;
-    const y = (await a.agent.post('/api/bookings').send({ portId: portId(w, 'DEMQ12'), vehicleId: v2, startAt: T0 + 60 * MIN, minutes: 60 })).body;
+    const y = (await a.agent.post('/api/bookings').send({ portId: await portId(w, 'DEMQ12'), vehicleId: v2, startAt: T0 + 60 * MIN, minutes: 60 })).body;
     await a.agent.post(`/api/bookings/${y.id}/pay`).send({ method: 'wallet' }).expect(200);
     const r = await a.agent.post(`/api/bookings/${x.id}/scan`).send({ code: 'ZS-DEMQ12' });
     expect(r.body).toMatchObject({ code: 'WRONG_BOOKING', bookingId: y.id });
@@ -266,7 +266,7 @@ describe('charging', () => {
   it('refunds in full when the port goes out of service', async () => {
     const x = await book(w, a, 60);
     w.go(55);
-    w.ctx.db.prepare('UPDATE ports SET in_service = 0 WHERE code = ?').run('DEMQ11');
+    await w.ctx.db.run('UPDATE ports SET in_service = 0 WHERE code = ?', 'DEMQ11');
     expect((await a.agent.post(`/api/bookings/${x.id}/start`).send({ code, soc: 10 }).expect(503)).body.code).toBe('CHARGER_NOT_RESPONDING');
     expect((await get(a, x.id)).can).toMatchObject({ freeCancel: true, cancel: true });
     w.go(66); // Even if they give up without cancelling.

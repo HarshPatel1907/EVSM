@@ -4,7 +4,7 @@ import { loadConfig } from '../server/config.ts';
 import { NEXON, book, setup, signUp, wallet, type World } from './helpers.ts';
 
 let w: World;
-beforeEach(() => { w = setup(); });
+beforeEach(async () => { w = await setup(); });
 const post = (path: string, body: object) => request(w.app).post(`/api${path}`).send(body);
 
 describe('sign up and log in', () => {
@@ -91,6 +91,7 @@ describe('access', () => {
   });
   it('will not start live mode with settings missing', () => {
     expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow(/RAZORPAY_KEY_ID.*MSG91/);
+    expect(() => loadConfig({ NODE_ENV: 'production', DEMO_MODE: 'true' })).toThrow(/DATABASE_URL/);
   });
   it('returns 400 for broken JSON and 404 for unknown routes', async () => {
     await request(w.app).post('/api/auth/login').set('Content-Type', 'application/json').send('{bad').expect(400);

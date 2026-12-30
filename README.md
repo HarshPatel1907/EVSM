@@ -2,7 +2,7 @@
 
 Find an EV charger, book a time, pay, charge and get a receipt. Includes a console for whoever runs the stations.
 
-A React app, an Express API and a SQLite database, served as one Node process.
+A React app and an Express API, served as one Node process, with the data in Supabase (Postgres).
 
 ## Run it
 
@@ -15,12 +15,28 @@ npm run dev          # http://localhost:5173
 
 It starts in **demo mode**: eight made-up stations in Ahmedabad, codes shown on screen instead of texted, a pretend bank you can tell to approve or decline, and chargers that run 60 times faster than real time. To open the operator console, set `ADMIN_PHONES` in `.env` to your number before you sign up.
 
+Until you connect Supabase, data is kept by a small built-in Postgres in `data/postgres`. Delete that folder to start again.
+
 | Command | What it does |
 | --- | --- |
-| `npm test` | API tests |
+| `npm test` | API tests. Set `TEST_DATABASE_URL` to run them on a real Postgres server instead of the built-in one, never on your Supabase project |
 | `npm run build && npm run e2e` | Browser tests on phone and desktop sizes (run `npx playwright install chromium` once) |
 | `npm run typecheck` | Type checks |
 | `npm run build && npm start` | The production build, on port 4000 |
+
+## Connect Supabase
+
+1. Make a project at [supabase.com](https://supabase.com/dashboard), used for nothing else. **Choose the region your server is in**, which is Singapore with `render.yaml`. Every request talks to the database several times: a booking took about 0.05 s with the two side by side and 0.8 s with them 60 ms apart.
+2. Press **Connect** at the top of the project and copy the **Session pooler** address. The direct address needs IPv6, which many hosts and home connections don't have.
+3. Put it in `.env` as `DATABASE_URL`, with your database password in place of `[YOUR-PASSWORD]`. On Render, paste it into the service's environment page instead. It opens the whole database, so never commit it or put it in the app.
+4. Start the server. It makes its tables the first time, and says what to fix if it can't connect.
+
+Good to know:
+
+- **Only the server can read the data.** Supabase also offers tables over the web to anyone with the project's public key. Row security is on with no rules, so that key sees nothing. Don't add rules unless you mean to change this. The app doesn't use Supabase's keys at all.
+- **Backups.** The free plan has no automatic backups and pauses projects that go quiet. Use a paid plan before real bookings.
+- **Changing tables.** Add a step to `MIGRATIONS` in `server/schema.ts` rather than editing them in the dashboard.
+- **Logins, texts and photos** stay as they were: our own login with MSG91 codes, and station photos in the database. Supabase Auth and Storage are not used.
 
 ## Booking rules
 
@@ -42,7 +58,7 @@ The two photos in `public/demo/` are illustrations and only appear on the made-u
 
 Set `DEMO_MODE=false`. The app then refuses to start until it has everything it needs. Copy `.env.example` for the full list.
 
-1. **Hosting.** `render.yaml` sets up Render with a disk for the database. Any Node host with a permanent disk works. Run one copy only, because SQLite is a single file, and back that file up.
+1. **Hosting.** `render.yaml` sets up Render, and any host that keeps a Node process running works. Give it `DATABASE_URL` as above. Run one copy only: chargers stay connected to one process, and login limits are counted there.
 2. **Payments.** A Razorpay account with KYC done. Point a webhook at `/api/webhooks/razorpay` for the `payment.captured` event.
 3. **Texts.** An MSG91 account with a DLT-registered OTP template.
 4. **Chargers.** Each must support OCPP 1.6 JSON over a secure websocket. Add the port in the operator console with a charger ID, and it shows the address and key to enter on the charger.
@@ -54,6 +70,6 @@ Razorpay, MSG91 and OCPP are tested against stand-ins, not the real services or 
 ## Where things are
 
 - `src/` the app, one file per area in `src/screens/`
-- `server/` the API: `bookings.ts` (slots, refunds, sessions), `payments.ts`, `chargers.ts` (OCPP), `auth.ts`
+- `server/` the API: `bookings.ts` (slots, refunds, sessions), `payments.ts`, `chargers.ts` (OCPP), `auth.ts`, `db.ts` and `schema.ts` (Supabase)
 - `tests/`, `e2e/` the tests
 - `legacy/` the earlier PHP and ESP8266 prototype, kept for reference and not used

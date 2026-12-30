@@ -19,13 +19,13 @@ export function phoneOr400(raw: string): string {
   return p;
 }
 export const byPhone = (ctx: Ctx, phone: string) =>
-  ctx.db.prepare('SELECT * FROM users WHERE phone = ? AND deleted_at IS NULL').get(phone) as UserRow | undefined;
+  ctx.db.get<UserRow>('SELECT * FROM users WHERE phone = ? AND deleted_at IS NULL', phone);
 
-export function publicUser(ctx: Ctx, u: UserRow): User {
-  const unread = (ctx.db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read = 0').get(u.id) as { n: number }).n;
+export async function publicUser(ctx: Ctx, u: UserRow): Promise<User> {
+  const unread = (await ctx.db.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read = 0', u.id) as { n: number }).n;
   return {
     id: u.id, phone: u.phone, name: u.name, email: u.email, role: u.role, prefConnector: u.pref_connector,
-    walletPaise: balance(ctx, u.id), unread, hasPassword: !!u.password_hash,
+    walletPaise: await balance(ctx, u.id), unread, hasPassword: !!u.password_hash,
   };
 }
 
@@ -35,8 +35,7 @@ export async function sendOtp(ctx: Ctx, limiter: RateLimiter, phone: string, pur
   limiter.hit(`otp:${phone}`, 5, 60 * MIN, 'Too many codes requested. Try again in an hour.');
   const code = otpCode();
   if (deliver) {
-    ctx.db.prepare('INSERT INTO otps (phone, purpose, code_hash, payload, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(phone, purpose, sha256(`${phone}:${code}`), payload, ctx.now() + 5 * MIN, ctx.now());
+    await ctx.db.run('INSERT INTO otps (phone, purpose, code_hash, payload, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)', phone, purpose, sha256(`${phone}:${code}`), payload, ctx.now() + 5 * MIN, ctx.now());
     if (!ctx.config.demo) {
       const m = ctx.config.msg91!;
       const q = new URLSearchParams({ template_id: m.templateId, mobile: `91${phone}`, otp: code });
@@ -48,38 +47,34 @@ export async function sendOtp(ctx: Ctx, limiter: RateLimiter, phone: string, pur
   return ctx.config.demo && deliver ? { demoCode: code } : {};
 }
 
-export function useOtp(ctx: Ctx, phone: string, purpose: Purpose, code: string): { id: number; payload: string | null } {
-  const o = ctx.db.prepare('SELECT * FROM otps WHERE phone = ? AND purpose = ? ORDER BY id DESC LIMIT 1').get(phone, purpose) as any;
+export async function useOtp(ctx: Ctx, phone: string, purpose: Purpose, code: string): Promise<{ id: number; payload: string | null }> {
+  const o = await ctx.db.get('SELECT * FROM otps WHERE phone = ? AND purpose = ? ORDER BY id DESC LIMIT 1', phone, purpose) as any;
   const wrong = new ApiError(400, 'OTP_WRONG', "That code isn't right. Check it and try again.", { field: 'code' });
   if (!o) throw wrong;
   if (o.used || o.expires_at <= ctx.now()) throw new ApiError(400, 'OTP_EXPIRED', 'This code has expired. Ask for a new one.');
-  if (o.attempts >= 5) throw new ApiError(429, 'OTP_LOCKED', 'Too many wrong codes. Ask for a new one.');
-  if (!safeEqual(o.code_hash, sha256(`${phone}:${code}`))) {
-    ctx.db.prepare('UPDATE otps SET attempts = attempts + 1 WHERE id = ?').run(o.id);
-    throw wrong;
-  }
-  ctx.db.prepare('UPDATE otps SET used = 1 WHERE id = ?').run(o.id);
+  // Count the try before checking it, so guesses sent all at once can't get past the limit.
+  if (!await ctx.db.run('UPDATE otps SET attempts = attempts + 1 WHERE id = ? AND attempts < 5', o.id)) throw new ApiError(429, 'OTP_LOCKED', 'Too many wrong codes. Ask for a new one.');
+  if (!safeEqual(o.code_hash, sha256(`${phone}:${code}`))) throw wrong;
+  if (!await ctx.db.run('UPDATE otps SET used = 1 WHERE id = ? AND used = 0', o.id)) throw new ApiError(400, 'OTP_EXPIRED', 'This code has expired. Ask for a new one.');
   return o;
 }
 
-export function pendingSignup(ctx: Ctx, phone: string): string | null {
-  const o = ctx.db.prepare("SELECT payload FROM otps WHERE phone = ? AND purpose = 'signup' AND used = 0 AND created_at > ? ORDER BY id DESC LIMIT 1")
-    .get(phone, ctx.now() - 60 * MIN) as { payload: string } | undefined;
+export async function pendingSignup(ctx: Ctx, phone: string): Promise<string | null> {
+  const o = await ctx.db.get("SELECT payload FROM otps WHERE phone = ? AND purpose = 'signup' AND used = 0 AND created_at > ? ORDER BY id DESC LIMIT 1", phone, ctx.now() - 60 * MIN) as { payload: string } | undefined;
   return o?.payload ?? null;
 }
 
-export function createUser(ctx: Ctx, phone: string, payload: string): UserRow {
-  if (byPhone(ctx, phone)) throw new ApiError(409, 'PHONE_TAKEN', 'This number already has an account. Log in instead.');
+export async function createUser(ctx: Ctx, phone: string, payload: string): Promise<UserRow> {
   const p = JSON.parse(payload) as { name: string; email: string | null; passwordHash: string };
   const role = ctx.config.adminPhones.includes(phone) ? 'admin' : 'driver';
-  ctx.db.prepare('INSERT INTO users (phone, name, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(phone, p.name, p.email, p.passwordHash, role, ctx.now());
-  return byPhone(ctx, phone)!;
+  const u = await ctx.db.get<UserRow>('INSERT INTO users (phone, name, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (phone) DO NOTHING RETURNING *', phone, p.name, p.email, p.passwordHash, role, ctx.now());
+  if (!u) throw new ApiError(409, 'PHONE_TAKEN', 'This number already has an account. Log in instead.');
+  return u;
 }
 
 export async function login(ctx: Ctx, limiter: RateLimiter, phone: string, password: string): Promise<UserRow> {
   limiter.hit(`login:${phone}`, 8, 15 * MIN);
-  const u = byPhone(ctx, phone);
+  const u = await byPhone(ctx, phone);
   if (!(await checkPassword(password, u?.password_hash ?? null))) {
     throw new ApiError(401, 'BAD_LOGIN', "That number and password don't match.");
   }
@@ -87,25 +82,25 @@ export async function login(ctx: Ctx, limiter: RateLimiter, phone: string, passw
   return u!;
 }
 
-export function openSession(ctx: Ctx, res: Response, userId: number): void {
+export async function openSession(ctx: Ctx, res: Response, userId: number): Promise<void> {
   const t = token();
-  ctx.db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(ctx.now());
-  ctx.db.prepare('INSERT INTO auth_sessions VALUES (?, ?, ?)').run(sha256(t), userId, ctx.now() + SESSION_MS);
+  await ctx.db.run('DELETE FROM auth_sessions WHERE expires_at <= ?', ctx.now());
+  await ctx.db.run('INSERT INTO auth_sessions VALUES (?, ?, ?)', sha256(t), userId, ctx.now() + SESSION_MS);
   // Secure cookies need HTTPS; a production build served on plain localhost still has to work.
   res.cookie(COOKIE, t, { httpOnly: true, sameSite: 'lax', secure: ctx.config.appUrl.startsWith('https:'), maxAge: SESSION_MS, path: '/' });
 }
-export function closeSession(ctx: Ctx, req: Request, res: Response): void {
-  if (req.cookies?.[COOKIE]) ctx.db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(sha256(req.cookies[COOKIE]));
+export async function closeSession(ctx: Ctx, req: Request, res: Response): Promise<void> {
+  if (req.cookies?.[COOKIE]) await ctx.db.run('DELETE FROM auth_sessions WHERE token_hash = ?', sha256(req.cookies[COOKIE]));
   res.clearCookie(COOKIE, { path: '/' });
 }
 export const closeAll = (ctx: Ctx, userId: number, exceptToken?: string) =>
-  ctx.db.prepare('DELETE FROM auth_sessions WHERE user_id = ? AND token_hash <> ?').run(userId, exceptToken ? sha256(exceptToken) : '');
+  ctx.db.run('DELETE FROM auth_sessions WHERE user_id = ? AND token_hash <> ?', userId, exceptToken ? sha256(exceptToken) : '');
 export const sessionToken = (req: Request): string | undefined => req.cookies?.[COOKIE];
 
-export const requireUser = (ctx: Ctx) => (req: Request, _res: Response, next: NextFunction) => {
+export const requireUser = (ctx: Ctx) => async (req: Request, _res: Response, next: NextFunction) => {
   const t = sessionToken(req);
-  const u = t && ctx.db.prepare(`SELECT u.* FROM auth_sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ? AND s.expires_at > ? AND u.deleted_at IS NULL`).get(sha256(t), ctx.now()) as UserRow | undefined;
+  const u = t && await ctx.db.get(`SELECT u.* FROM auth_sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.expires_at > ? AND u.deleted_at IS NULL`, sha256(t), ctx.now()) as UserRow | undefined;
   if (!u) throw new ApiError(401, 'LOGGED_OUT', 'Log in to continue.');
   req.user = u;
   next();

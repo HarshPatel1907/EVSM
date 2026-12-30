@@ -1,5 +1,5 @@
 export interface Config {
-  production: boolean; demo: boolean; port: number; databasePath: string; appUrl: string; simSpeed: number;
+  production: boolean; demo: boolean; port: number; database: string; appUrl: string; simSpeed: number;
   razorpay: { keyId: string; keySecret: string; webhookSecret: string; api: string } | null;
   msg91: { authKey: string; templateId: string; api: string } | null;
   company: { name: string; gstin: string | null; supportEmail: string; supportPhone: string };
@@ -28,10 +28,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ].filter(Boolean);
     if (missing.length) throw new Error(`Live mode needs: ${missing.join(', ')}. Set them, or set DEMO_MODE=true.`);
   }
+  // The built-in database is a folder on this machine, which most hosts wipe on every deploy.
+  if (production && !env.DATABASE_URL) throw new Error('Set DATABASE_URL to your Supabase connection string. In the Supabase dashboard: Connect, then Session pooler.');
   return {
     production, demo, razorpay, msg91, appUrl,
     port: Number(env.PORT || 4000),
-    databasePath: env.DATABASE_PATH || 'data/zapstation.db',
+    database: env.DATABASE_URL || 'data/postgres',
     simSpeed: Number(env.SIM_SPEED || 60),
     company: {
       name: env.COMPANY_NAME || 'Zapstation', gstin: env.COMPANY_GSTIN || null,

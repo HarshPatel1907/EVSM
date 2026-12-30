@@ -15,19 +15,33 @@ export interface StationQuery {
   available?: boolean; saved?: boolean; sort?: 'distance' | 'price' | 'power' | 'rating';
 }
 
-export function portView(ctx: Ctx, p: PortRow): Port {
-  const inUse = ctx.db.prepare("SELECT 1 FROM sessions WHERE port_id = ? AND status IN ('starting', 'charging')").get(p.id)
-    ?? ctx.db.prepare('SELECT 1 FROM slots WHERE port_id = ? AND slot_at = ?').get(p.id, slotFloor(ctx.now()));
+/** Ports with whether each is in use now. `where` picks which. */
+type PortNow = PortRow & { in_use: boolean };
+export const portsNow = (ctx: Ctx, where: string, ...values: unknown[]) => ctx.db.all<PortNow>(`SELECT p.*,
+    EXISTS (SELECT 1 FROM sessions x WHERE x.port_id = p.id AND x.status IN ('starting', 'charging'))
+    OR EXISTS (SELECT 1 FROM slots t WHERE t.port_id = p.id AND t.slot_at = ?) AS in_use
+  FROM ports p JOIN stations s ON s.id = p.station_id WHERE ${where} ORDER BY p.id`, slotFloor(ctx.now()), ...values);
+
+export function portView(ctx: Ctx, p: PortNow): Port {
   return {
     id: p.id, label: p.label, connector: p.connector, powerKw: p.power_kw, tariffPaise: p.tariff_paise,
-    status: !portOnline(ctx, p) ? 'offline' : inUse ? 'busy' : 'free',
+    status: !portOnline(ctx, p) ? 'offline' : p.in_use ? 'busy' : 'free',
   };
 }
 
-function summarise(ctx: Ctx, s: any, userId: number, at: { lat: number; lng: number } | null): StationSummary & { ports: Port[] } {
-  const rows = ctx.db.prepare('SELECT * FROM ports WHERE station_id = ? ORDER BY id').all(s.id) as PortRow[];
-  const ports = rows.map((p) => portView(ctx, p));
-  const rating = ctx.db.prepare('SELECT AVG(rating) AS a, COUNT(*) AS n FROM reviews WHERE station_id = ?').get(s.id) as { a: number | null; n: number };
+/** Four queries however many stations there are, because the database is a network trip away. */
+async function summaries(ctx: Ctx, stations: any[], userId: number, at: { lat: number; lng: number } | null): Promise<(StationSummary & { ports: Port[] })[]> {
+  const ids = stations.map((s) => s.id);
+  const [ports, ratings, saved] = await Promise.all([
+    portsNow(ctx, 'p.station_id = ANY(?::bigint[])', ids),
+    ctx.db.all<{ station_id: number; a: number; n: number }>('SELECT station_id, AVG(rating) AS a, COUNT(*) AS n FROM reviews WHERE station_id = ANY(?::bigint[]) GROUP BY station_id', ids),
+    ctx.db.all<{ station_id: number }>('SELECT station_id FROM favourites WHERE user_id = ?', userId),
+  ]);
+  return stations.map((s) => summarise(ctx, s, ports.filter((p) => p.station_id === s.id).map((p) => portView(ctx, p)),
+    ratings.find((r) => r.station_id === s.id) ?? { a: null, n: 0 }, saved.some((f) => f.station_id === s.id), at));
+}
+
+function summarise(ctx: Ctx, s: any, ports: Port[], rating: { a: number | null; n: number }, favourite: boolean, at: { lat: number; lng: number } | null): StationSummary & { ports: Port[] } {
   const free = ports.filter((p) => p.status === 'free').length;
   const online = ports.filter((p) => p.status !== 'offline').length;
   let status: StationStatus = 'available';
@@ -48,19 +62,19 @@ function summarise(ctx: Ctx, s: any, userId: number, at: { lat: number; lng: num
     maxPowerKw: Math.max(0, ...ports.map((p) => p.powerKw)),
     rating: rating.a === null ? null : Math.round(rating.a * 10) / 10, reviewCount: rating.n,
     distanceKm: at ? Math.round(distanceKm(at, s) * 10) / 10 : null,
-    favourite: !!ctx.db.prepare('SELECT 1 FROM favourites WHERE user_id = ? AND station_id = ?').get(userId, s.id), ports,
+    favourite, ports,
   };
 }
 
-export function list(ctx: Ctx, userId: number, q: StationQuery): StationSummary[] {
+export async function list(ctx: Ctx, userId: number, q: StationQuery): Promise<StationSummary[]> {
   const at = q.lat !== undefined && q.lng !== undefined ? { lat: q.lat, lng: q.lng } : null;
   const words = (q.q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-  const all = (ctx.db.prepare('SELECT * FROM stations WHERE active = 1').all() as any[])
+  const found = (await ctx.db.all('SELECT * FROM stations WHERE active = 1'))
     .filter((s) => {
       const hay = `${s.name} ${s.landmark} ${s.address} ${s.city} ${s.operator}`.toLowerCase();
       return words.every((w) => hay.includes(w));
-    })
-    .map((s) => summarise(ctx, s, userId, at))
+    });
+  const all = (await summaries(ctx, found, userId, at))
     .filter((s) => {
       // Power, connector and availability must all be true of the same port, not of the station as a whole.
       const portOk = s.ports.some((p) => (!q.connectors?.length || q.connectors.includes(p.connector))
@@ -79,28 +93,28 @@ export function list(ctx: Ctx, userId: number, q: StationQuery): StationSummary[
   return all.sort((a, b) => by[q.sort ?? 'distance'](a, b) || (a.distanceKm ?? 0) - (b.distanceKm ?? 0) || a.name.localeCompare(b.name));
 }
 
-export function detail(ctx: Ctx, userId: number, id: number, at: { lat: number; lng: number } | null): StationDetail {
-  const s = ctx.db.prepare('SELECT * FROM stations WHERE id = ?').get(id) as any;
+export async function detail(ctx: Ctx, userId: number, id: number, at: { lat: number; lng: number } | null): Promise<StationDetail> {
+  const s = await ctx.db.get('SELECT * FROM stations WHERE id = ?', id) as any;
   if (!s) throw notFound('Station');
-  const reviews = ctx.db.prepare(`SELECT r.id, CASE WHEN u.deleted_at IS NULL THEN u.name ELSE 'Former member' END AS name, r.rating, r.comment, r.created_at AS createdAt
-    FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.station_id = ? ORDER BY r.id DESC LIMIT 30`).all(id) as StationDetail['reviews'];
+  const reviews = await ctx.db.all(`SELECT r.id, CASE WHEN u.deleted_at IS NULL THEN u.name ELSE 'Former member' END AS name, r.rating, r.comment, r.created_at AS "createdAt"
+    FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.station_id = ? ORDER BY r.id DESC LIMIT 30`, id) as StationDetail['reviews'];
   // Show "Rina S." rather than a full name to other drivers.
   for (const r of reviews) r.name = r.name.replace(/^(\S+)\s+(\S).*$/, '$1 $2.');
-  return { ...summarise(ctx, s, userId, at), phone: s.phone, reviews };
+  return { ...(await summaries(ctx, [s], userId, at))[0], phone: s.phone, reviews };
 }
 
-export function availability(ctx: Ctx, stationId: number, day: number, exceptBooking = 0): Record<number, Block[]> {
-  const s = ctx.db.prepare('SELECT * FROM stations WHERE id = ?').get(stationId) as any;
+export async function availability(ctx: Ctx, stationId: number, day: number, exceptBooking = 0): Promise<Record<number, Block[]>> {
+  const s = await ctx.db.get('SELECT * FROM stations WHERE id = ?', stationId) as any;
   if (!s) throw notFound('Station');
   const now = ctx.now(), from = istDayStart(day), to = from + DAY_MS + 4 * SLOT_MS; // A late slot can run past midnight.
-  const ports = ctx.db.prepare('SELECT * FROM ports WHERE station_id = ?').all(stationId) as PortRow[];
+  const ports = await ctx.db.all('SELECT * FROM ports WHERE station_id = ?', stationId) as PortRow[];
+  const booked = new Set((await ctx.db.all<{ port_id: number; slot_at: number }>('SELECT port_id, slot_at FROM slots WHERE port_id = ANY(?::bigint[]) AND slot_at >= ? AND slot_at < ? AND booking_id <> ?',
+    ports.map((p) => p.id), from, to, exceptBooking)).map((r) => `${r.port_id}:${r.slot_at}`));
   const out: Record<number, Block[]> = {};
   for (const p of ports) {
-    const taken = new Set((ctx.db.prepare('SELECT slot_at FROM slots WHERE port_id = ? AND slot_at >= ? AND slot_at < ? AND booking_id <> ?')
-      .all(p.id, from, to, exceptBooking) as { slot_at: number }[]).map((r) => r.slot_at));
     out[p.id] = [];
     for (let t = from; t < to; t += SLOT_MS) {
-      const state = t + SLOT_MS <= now ? 'past' : !s.active || !p.in_service || !isOpenAt(s.open_min, s.close_min, t) ? 'closed' : taken.has(t) ? 'booked' : 'free';
+      const state = t + SLOT_MS <= now ? 'past' : !s.active || !p.in_service || !isOpenAt(s.open_min, s.close_min, t) ? 'closed' : booked.has(`${p.id}:${t}`) ? 'booked' : 'free';
       out[p.id].push({ at: t, state });
     }
   }

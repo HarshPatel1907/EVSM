@@ -22,23 +22,26 @@ const REVIEWS: [station: number, name: string, rating: number, comment: string][
   [5, 'Karan Mehta', 3, 'Works fine but there are only two ports.'],
 ];
 
-export function seedDemo(ctx: Ctx): void {
-  const { db } = ctx;
-  if (db.prepare('SELECT 1 FROM stations').get()) return;
-  db.transaction(() => {
-    STATIONS.forEach((s, i) => {
-      const sid = db.prepare(`INSERT INTO stations (name, landmark, address, city, lat, lng, operator, phone, open_min, close_min, amenities, created_at, photo)
-        VALUES (?, ?, ?, 'Ahmedabad', ?, ?, ?, '', ?, ?, ?, ?, ?)`).run(s.name, s.landmark, s.address, s.lat, s.lng, s.operator, s.hours?.[0] ?? null, s.hours?.[1] ?? null, JSON.stringify(s.amenities), ctx.now(), i % 2 ? '/demo/station-2.webp' : '/demo/station-1.webp').lastInsertRowid;
-      s.ports.forEach(([connector, kw, price, ok = true], j) => {
+export function seedDemo(ctx: Ctx): Promise<void> {
+  const { db } = ctx, now = ctx.now();
+  return db.tx(async () => {
+    if (await db.get('SELECT 1 FROM stations')) return;
+    const stations: number[] = [];
+    for (const [i, s] of STATIONS.entries()) {
+      const { id } = (await db.get<{ id: number }>(`INSERT INTO stations (name, landmark, address, city, lat, lng, operator, phone, open_min, close_min, amenities, created_at, photo)
+        VALUES (?, ?, ?, 'Ahmedabad', ?, ?, ?, '', ?, ?, ?, ?, ?) RETURNING id`, s.name, s.landmark, s.address, s.lat, s.lng, s.operator,
+      s.hours?.[0] ?? null, s.hours?.[1] ?? null, JSON.stringify(s.amenities), now, i % 2 ? '/demo/station-2.webp' : '/demo/station-1.webp'))!;
+      stations.push(id);
+      for (const [j, [connector, kw, price, ok = true]] of s.ports.entries()) {
         // Fixed, guessable codes such as DEMQ12, so the demo can be driven without a printed sticker.
-        db.prepare('INSERT INTO ports (station_id, label, connector, power_kw, tariff_paise, in_service, code) VALUES (?, ?, ?, ?, ?, ?, ?)')
-          .run(sid, `Port ${j + 1}`, connector, kw, price * 100, ok ? 1 : 0, `DEMQ${i + 1}${j + 1}`);
-      });
-    });
+        await db.run('INSERT INTO ports (station_id, label, connector, power_kw, tariff_paise, in_service, code) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          id, `Port ${j + 1}`, connector, kw, price * 100, ok ? 1 : 0, `DEMQ${i + 1}${j + 1}`);
+      }
+    }
     const users = new Map<string, number>();
-    REVIEWS.forEach(([sid, name, rating, comment], i) => {
-      if (!users.has(name)) users.set(name, Number(db.prepare('INSERT INTO users (phone, name, created_at) VALUES (NULL, ?, ?)').run(name, ctx.now()).lastInsertRowid));
-      db.prepare('INSERT INTO reviews (user_id, station_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?)').run(users.get(name), sid, rating, comment, ctx.now() - (i + 2) * 86_400_000);
-    });
-  })();
+    for (const [i, [station, name, rating, comment]] of REVIEWS.entries()) {
+      if (!users.has(name)) users.set(name, (await db.get<{ id: number }>('INSERT INTO users (phone, name, created_at) VALUES (NULL, ?, ?) RETURNING id', name, now))!.id);
+      await db.run('INSERT INTO reviews (user_id, station_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?)', users.get(name), stations[station - 1], rating, comment, now - (i + 2) * 86_400_000);
+    }
+  });
 }

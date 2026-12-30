@@ -1,18 +1,18 @@
-# Render blueprint. The disk keeps the database, and Render only offers disks on paid plans.
+# Render blueprint. Data is in Supabase: make that project in Singapore too, so the two are close together.
 services:
   - type: web
     name: zapstation
     runtime: node
     region: singapore
-    plan: starter
+    plan: starter # The free plan sleeps, which would disconnect chargers.
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
-    disk: { name: data, mountPath: /var/data, sizeGB: 1 }
     envVars:
       - { key: NODE_VERSION, value: "22" }
       - { key: NODE_ENV, value: production }
-      - { key: DATABASE_PATH, value: /var/data/zapstation.db }
+      # The Supabase session pooler address, with its password. See the README.
+      - { key: DATABASE_URL, sync: false }
       # Set to false once the keys below are filled in. The app refuses to start half-configured.
       - { key: DEMO_MODE, value: "true" }
       - { key: APP_URL, sync: false }

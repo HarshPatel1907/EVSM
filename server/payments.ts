@@ -26,19 +26,19 @@ export async function createOrder(ctx: Ctx, userId: number, amount: number, book
   const provider = rz && !ctx.config.demo ? 'razorpay' : 'demo';
   const orderId = provider === 'demo' ? `demo_${token().slice(0, 16)}`
     : (await razorpay(ctx, '/v1/orders', { amount, currency: 'INR', payment_capture: 1, notes: { bookingId, userId } })).id;
-  const id = Number(ctx.db.prepare(`INSERT INTO payments (user_id, booking_id, provider, order_id, amount_paise, status, created_at)
-    VALUES (?, ?, ?, ?, ?, 'created', ?)`).run(userId, bookingId, provider, orderId, amount, ctx.now()).lastInsertRowid);
+  const { id } = (await ctx.db.get<{ id: number }>(`INSERT INTO payments (user_id, booking_id, provider, order_id, amount_paise, status, created_at)
+    VALUES (?, ?, ?, ?, ?, 'created', ?) RETURNING id`, userId, bookingId, provider, orderId, amount, ctx.now()))!;
   return { paymentId: id, provider, orderId, amountPaise: amount };
 }
 
-export function ownPayment(ctx: Ctx, userId: number, id: number): any {
-  const p = ctx.db.prepare('SELECT * FROM payments WHERE id = ? AND user_id = ?').get(id, userId);
+export async function ownPayment(ctx: Ctx, userId: number, id: number): Promise<any> {
+  const p = await ctx.db.get('SELECT * FROM payments WHERE id = ? AND user_id = ?', id, userId);
   if (!p) throw notFound('Payment');
   return p;
 }
 
 export async function confirmRazorpay(ctx: Ctx, userId: number, id: number, paymentId: string, signature: string): Promise<void> {
-  const p = ownPayment(ctx, userId, id);
+  const p = await ownPayment(ctx, userId, id);
   if (p.provider !== 'razorpay') throw new ApiError(400, 'WRONG_PROVIDER', 'This payment uses a different method.');
   if (!safeEqual(hmac(ctx.config.razorpay!.keySecret, `${p.order_id}|${paymentId}`), signature)) {
     throw new ApiError(400, 'BAD_SIGNATURE', "We couldn't verify this payment.");
@@ -47,24 +47,24 @@ export async function confirmRazorpay(ctx: Ctx, userId: number, id: number, paym
   if (rp.order_id !== p.order_id || rp.amount !== p.amount_paise) throw new ApiError(400, 'BAD_PAYMENT', "We couldn't verify this payment.");
   if (rp.status === 'authorized') rp = await razorpay(ctx, `/v1/payments/${encodeURIComponent(paymentId)}/capture`, { amount: p.amount_paise, currency: 'INR' });
   if (rp.status !== 'captured') throw new ApiError(402, 'PAYMENT_FAILED', 'The payment did not go through. You have not been charged.');
-  gatewayPaid(ctx, p.id, paymentId);
+  await gatewayPaid(ctx, p.id, paymentId);
 }
 
-export function demoOutcome(ctx: Ctx, userId: number, id: number, success: boolean): void {
-  const p = ownPayment(ctx, userId, id);
+export async function demoOutcome(ctx: Ctx, userId: number, id: number, success: boolean): Promise<void> {
+  const p = await ownPayment(ctx, userId, id);
   if (p.provider !== 'demo' || !ctx.config.demo) throw new ApiError(400, 'WRONG_PROVIDER', 'Test payments are only available in demo mode.');
-  if (success) { gatewayPaid(ctx, p.id, `pay_${p.order_id}`); return; }
-  if (p.status === 'created') ctx.db.prepare("UPDATE payments SET status = 'failed' WHERE id = ?").run(p.id);
+  if (success) { await gatewayPaid(ctx, p.id, `pay_${p.order_id}`); return; }
+  await ctx.db.run("UPDATE payments SET status = 'failed' WHERE id = ? AND status = 'created'", p.id);
   throw new ApiError(402, 'PAYMENT_FAILED', 'The bank declined this payment. You have not been charged.');
 }
 
 /** Covers drivers who pay and then lose signal before the app hears back. */
-export function webhook(ctx: Ctx, raw: Buffer, signature: string): void {
+export async function webhook(ctx: Ctx, raw: Buffer, signature: string): Promise<void> {
   const secret = ctx.config.razorpay?.webhookSecret;
   if (!secret || !safeEqual(hmac(secret, raw), signature)) throw new ApiError(400, 'BAD_SIGNATURE', 'Invalid signature.');
   const e = JSON.parse(raw.toString());
   const pay = e.payload?.payment?.entity;
   if (e.event !== 'payment.captured' || !pay) return;
-  const row = ctx.db.prepare("SELECT id, amount_paise FROM payments WHERE order_id = ? AND provider = 'razorpay'").get(pay.order_id) as any;
-  if (row && pay.amount === row.amount_paise) gatewayPaid(ctx, row.id, pay.id);
+  const row = await ctx.db.get("SELECT id, amount_paise FROM payments WHERE order_id = ? AND provider = 'razorpay'", pay.order_id) as any;
+  if (row && pay.amount === row.amount_paise) await gatewayPaid(ctx, row.id, pay.id);
 }
